@@ -151,16 +151,16 @@ def pose(clip=None, clip_t=0.0):
         S.frame_set(1)
 
 
-def arms(right=None, left=None):
+def arms(right=None, left=None, pole_r=None, pole_l=None):
     """right/left: None (follow the clip) or a point in the person's own space (metres, feet at 0, facing -y)."""
     mw = Matrix.LocRotScale(you.location, you.rotation_euler, you.scale)   # current, even before a scene update
-    side = {"hand_r": (right, -1), "hand_l": (left, 1)}
-    for bone, (p, sgn) in side.items():
+    side = {"hand_r": (right, -1, pole_r), "hand_l": (left, 1, pole_l)}
+    for bone, (p, sgn, pl) in side.items():
         c, tgt, pole = ik[bone]
         c.influence = 0.0 if p is None else 1.0
         if p is not None:
             tgt.location = mw @ (Vector(p) / K)
-            pole.location = mw @ (Vector((sgn * 0.9, 0.3, 1.2)) / K)
+            pole.location = mw @ (Vector(pl or (sgn * 0.9, 0.3, 1.2)) / K)
 
 
 def stand_at(x, y, height, heading=0.0, z=0.0, lying=False):
@@ -951,8 +951,8 @@ for wall in ("floor", "ceiling", "front", "back"):
     while x < MOD_L / 2 - 0.4:
         for k in range(4):                       # four panels across each wall
             u = -H2 + (k + 0.5) * MOD_W / 4
-            if wall == "back" and abs(x) < 0.75 and -0.75 < u < 0.85:
-                continue                         # the window opening
+            if wall == "back" and abs(x) < 1.2:
+                continue                         # the cupola opening
             m = PANEL if _rnd.random() < 0.7 else PANEL2
             depth = 0.04 + 0.05 * _rnd.random()
             if wall == "floor":
@@ -968,21 +968,9 @@ for wall in ("floor", "ceiling", "front", "back"):
                 mm = CLOTH if _rnd.random() < 0.6 else KIT
                 if wall == "front":
                     _sbox((x + 0.1, -H2 + 0.11, u), (bs[0], bs[1], bs[2]), mm, 0.03)
-                elif wall == "ceiling":
+                elif wall == "ceiling" and abs(x) > 1.6:   # keep the ceiling clear over the cupola, where the camera works
                     _sbox((x + 0.1, u, H2 - 0.09), (bs[0], bs[2], 0.18), mm, 0.03)
         x += 1.0
-# the window: a plate with a round hole, a thick ring, and the glass
-_plate = _sbox((0, H2 + 0.03, 0.05), (1.5, 0.06, 1.6), PANEL, 0.004, "window plate")
-bpy.ops.mesh.primitive_cylinder_add(radius=0.42, depth=0.4, location=SPACE + Vector((0, H2 + 0.03, 0.05)),
-                                    rotation=(math.radians(90), 0, 0), vertices=96)
-_cut = bpy.context.object
-_cut.hide_render = True
-_cut.hide_viewport = True
-_bo = _plate.modifiers.new("hole", "BOOLEAN")
-_bo.operation, _bo.object = "DIFFERENCE", _cut
-bpy.ops.mesh.primitive_torus_add(major_radius=0.43, minor_radius=0.035, location=SPACE + Vector((0, H2 - 0.005, 0.05)),
-                                 rotation=(math.radians(90), 0, 0), major_segments=96, minor_segments=16)
-STATION.append(B.obj_finish(bpy.context.object, KIT))
 # handrails and cables along the walls, light strips on the ceiling edges
 for z in (-0.55, 0.55):
     for yy in (-H2 + 0.07,):
@@ -1000,9 +988,105 @@ HULL = B.mat("station hull", (0.10, 0.10, 0.11), rough=0.7)
 for loc, size in (((0, 0, -H2 - 0.14), (MOD_L, MOD_W + 0.4, 0.04)), ((0, 0, H2 + 0.14), (MOD_L, MOD_W + 0.4, 0.04)),
                   ((0, -H2 - 0.14, 0), (MOD_L, 0.04, MOD_W + 0.4))):
     _sbox(loc, size, HULL, 0, "hull")
-for k, (x0, x1, z0, z1) in enumerate(((-MOD_L / 2, -0.75, -H2, H2), (0.75, MOD_L / 2, -H2, H2),
-                                      (-0.75, 0.75, -H2, -0.75), (-0.75, 0.75, 0.85, H2))):
-    _sbox(((x0 + x1) / 2, H2 + 0.14, (z0 + z1) / 2), (x1 - x0, 0.04, z1 - z0), HULL, 0, "hull back")
+for x0, x1 in ((-MOD_L / 2, -1.2), (1.2, MOD_L / 2)):
+    _sbox(((x0 + x1) / 2, H2 + 0.14, 0), (x1 - x0, 0.04, MOD_W + 0.4), HULL, 0, "hull back")
+# the cupola: six trapezoid windows and a round one on top, opening off the end of the module toward the Earth
+CUP_RB, CUP_RT, CUP_H, CUP_RW = 1.0, 0.56, 0.62, 0.40
+FRAME_M = B.mat("cupola frame", (0.78, 0.77, 0.73), rough=0.45)
+detail(FRAME_M, 400, 0.04, (0.35, 0.55))
+SHUTTER_M = B.mat("cupola shutter", (0.42, 0.43, 0.44), rough=0.4)
+PANE = bpy.data.materials.new("cupola glass")
+PANE.use_nodes = True
+_pp = PANE.node_tree.nodes["Principled BSDF"]
+_pp.inputs["Transmission Weight"].default_value = 1.0
+_pp.inputs["Roughness"].default_value = 0.0
+_pp.inputs["IOR"].default_value = 1.05          # thin pane: keeps the reflections, barely bends the view
+_pp.inputs["Base Color"].default_value = (0.96, 0.98, 1.0, 1)
+
+
+def _hexr(th, r):
+    a = (th % (math.pi / 3)) - math.pi / 6
+    return r * math.cos(math.pi / 6) / math.cos(a)
+
+
+def _sqr(th, half):
+    return half / max(abs(math.cos(th)), abs(math.sin(th)))
+
+
+def _cup(p):
+    return SPACE + Vector((p[0], H2 + p[1], p[2]))
+
+
+def _ring(outer, inner, y_out, y_in, n=72, name="ring", m=FRAME_M, thick=0.04):
+    verts, faces = [], []
+    for k in range(n):
+        th = 2 * math.pi * k / n
+        ro, ri = outer(th), inner(th)
+        verts.append(tuple(_cup((ro * math.cos(th), y_out, ro * math.sin(th)))))
+        verts.append(tuple(_cup((ri * math.cos(th), y_in, ri * math.sin(th)))))
+    for k in range(n):
+        a, b = 2 * k, 2 * ((k + 1) % n)
+        faces.append((a, b, b + 1, a + 1))
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(verts, [], faces)
+    o = bpy.data.objects.new(name, me)
+    bpy.context.collection.objects.link(o)
+    so = o.modifiers.new("thick", "SOLIDIFY")
+    so.thickness = thick
+    B.obj_finish(o, m, smooth=False)
+    STATION.append(o)
+    return o
+
+
+def _poly(pts, name, m, thick=0.0):
+    me = bpy.data.meshes.new(name)
+    me.from_pydata([tuple(_cup(p)) for p in pts], [], [tuple(range(len(pts)))])
+    o = bpy.data.objects.new(name, me)
+    bpy.context.collection.objects.link(o)
+    if thick:
+        so = o.modifiers.new("thick", "SOLIDIFY")
+        so.thickness = thick
+    B.obj_finish(o, m, smooth=False)
+    STATION.append(o)
+    return o
+
+
+# collar on the end wall (square wall to the hexagonal base), the six side windows, the top window
+_ring(lambda th: _sqr(th, H2 + 0.05), lambda th: _hexr(th, CUP_RB), 0.0, 0.0, name="cupola collar", m=PANEL, thick=0.05)
+for k in range(6):
+    a0, a1 = k * math.pi / 3, (k + 1) * math.pi / 3
+    corners = [(CUP_RB * math.cos(a0), 0.0, CUP_RB * math.sin(a0)), (CUP_RB * math.cos(a1), 0.0, CUP_RB * math.sin(a1)),
+               (CUP_RT * math.cos(a1), CUP_H, CUP_RT * math.sin(a1)), (CUP_RT * math.cos(a0), CUP_H, CUP_RT * math.sin(a0))]
+    cen = sum((Vector(c) for c in corners), Vector()) / 4
+    inner = [tuple(cen + (Vector(c) - cen) * 0.74) for c in corners]
+    for e in range(4):                          # the frame around this pane: four trapezoids
+        _poly([corners[e], corners[(e + 1) % 4], inner[(e + 1) % 4], inner[e]], f"cupola frame {k}.{e}", FRAME_M, 0.05)
+    _poly(inner, f"cupola pane {k}", PANE)
+    sh = cen + (Vector(corners[0]) - cen) * 0.95 + Vector((0, -0.04, 0))   # a folded-back shutter at one corner
+    _sbox((sh.x, sh.y - H2 + 0.0, sh.z), (0.10, 0.03, 0.10), SHUTTER_M, 0.01, "shutter hinge")
+_ring(lambda th: _hexr(th, CUP_RT), lambda th: CUP_RW, CUP_H, CUP_H + 0.02, name="cupola top", m=FRAME_M, thick=0.05)
+bpy.ops.mesh.primitive_circle_add(vertices=72, radius=CUP_RW, fill_type="NGON",
+                                  location=_cup((0, CUP_H + 0.02, 0)), rotation=(math.radians(90), 0, 0))
+STATION.append(B.obj_finish(bpy.context.object, PANE, smooth=False))
+for k in range(6):                              # grab handles on the window frames
+    a = k * math.pi / 3 + math.pi / 6
+    r = (CUP_RB + CUP_RT) / 2 * 0.98
+    o = B.cyl(_cup((r * math.cos(a), CUP_H / 2 - 0.05, r * math.sin(a))), 0.012, 0.22, RAIL, verts=12)
+    o.rotation_euler = (0, -a, 0)
+    STATION.append(o)
+# laptops on arms, floating cargo, and the clutter of a lived-in module
+SCREEN = B.mat("laptop screen", (0.35, 0.55, 0.85), emit=2.2)
+for (lx, ly, lz, yaw) in ((-1.6, -H2 + 0.25, 0.25, 0), (1.9, -H2 + 0.25, 0.05, 0)):
+    base = _sbox((lx, ly, lz), (0.34, 0.24, 0.02), KIT, 0.004, "laptop")
+    scr = _sbox((lx, ly - 0.115, lz + 0.11), (0.34, 0.012, 0.22), KIT, 0.004, "laptop lid")
+    glow = _sbox((lx, ly - 0.108, lz + 0.11), (0.31, 0.004, 0.19), SCREEN, 0.0, "laptop screen")
+    for o in (scr, glow):
+        o.rotation_euler = (math.radians(-12), 0, 0)
+for k in range(10):
+    x = -3.0 + 0.6 * k + 0.2 * _rnd.random()
+    _sbox((x, -H2 + 0.13, -0.55 + 0.9 * _rnd.random()), (0.16 + 0.1 * _rnd.random(), 0.10, 0.10 + 0.08 * _rnd.random()),
+          _rnd.choice((CLOTH, KIT, PANEL2)), 0.02, "kit")
+
 for o in STATION:
     o.hide_render = True
 STATION_LIGHTS = []
@@ -1047,7 +1131,7 @@ def _earth_mat():
 
 
 EARTH_R = 900.0
-EARTH_C = SPACE + Vector((0, 984.0, -849.0))      # its edge sits just above the middle of the window
+EARTH_C = SPACE + Vector((0, 779.0, -776.0))      # seen through the cupola: the Earth fills the lower windows, its edge arcs across the top
 bpy.ops.mesh.primitive_uv_sphere_add(radius=EARTH_R, location=EARTH_C, segments=256, ring_count=128)
 EARTH = B.obj_finish(bpy.context.object, _earth_mat())
 ATM = bpy.data.materials.new("atmosphere")
@@ -1070,9 +1154,9 @@ bpy.ops.mesh.primitive_uv_sphere_add(radius=EARTH_R * 1.012, location=EARTH_C, s
 ATMO = B.obj_finish(bpy.context.object, ATM)
 for o in (EARTH, ATMO):
     o.hide_render = True
-GROW_BEFORE = B.box((0, 0, 0), (0.30, 0.004, 0.006), TEAL, 0, "height before")
-GROW_AFTER = B.box((0, 0, 0), (0.30, 0.004, 0.006), BRACKET, 0, "height after")
-L_GROW = B.text("+3%", (0, 0, 0), 0.10, BRACKET)
+GROW_BEFORE = B.box((0, 0, 0), (0.34, 0.006, 0.012), TEAL, 0, "height before")
+GROW_AFTER = B.box((0, 0, 0), (0.34, 0.006, 0.012), BRACKET, 0, "height after")
+L_GROW = B.text("+3%", (0, 0, 0), 0.14, INK)      # dark: it sits on the white cupola frame
 for o in (GROW_BEFORE, GROW_AFTER, L_GROW):
     o.hide_render = True
 
@@ -1610,38 +1694,61 @@ def _space(t):
     daylight(0)
     all_room_lights(False)
     B.MOON_OBJ.hide_render = True
+    SUN_DISC.hide_render = True
     SPACE_FAC.default_value = 1.0
     station(True)
-    SUN.data.energy = 5.0
-    SUN.data.color = (1.0, 0.97, 0.92)
-    SUN.rotation_euler = (math.radians(70), 0, math.radians(170))
+    SUN.data.energy = 6.0
+    SUN.data.color = (1.0, 0.97, 0.93)
+    SUN.data.angle = math.radians(0.6)
+    SUN.rotation_euler = Vector((-0.55, -0.35, -0.55)).to_track_quat("-Z", "Y").to_euler()   # from the right, beyond the Earth
+    for k, o in enumerate(STATION_LIGHTS):
+        o.data.energy = 35
+        o.data.color = (1.0, 0.93, 0.84)
+    # the pencil from the bedroom drifts past him, turning slowly: the surest sign there is no "down"
+    show_props(False, True)
+    PENCIL.location = SPACE + Vector((-0.42 + 0.035 * t, 0.05, 0.62 + 0.02 * math.sin(t * 0.8)))
+    PENCIL.rotation_quaternion = (Quaternion((0.3, 0.2, 1.0), t * 0.55) @ Quaternion((1, 0, 0), 1.2))
 
 
-def _float(t, h):
-    """Drifting in the middle of the module, slowly turning, limbs loose."""
-    z = SPACE.z - 0.95 + 0.04 * math.sin(t * 0.7)
-    stand_at(SPACE.x + 0.15, SPACE.y + 0.05, h, heading=math.radians(-12 + 5 * math.sin(t * 0.3)), z=z)
-    you.rotation_euler.x = math.radians(6 * math.sin(t * 0.45))
-    you.rotation_euler.y = math.radians(4 * math.sin(t * 0.38 + 1))
+def _float(t, h, dz=0.0):
+    """Weightless: the relaxed 'neutral body' posture (arms drifting up in front, hips and knees bent), slowly
+    turning and bobbing, never a standing pose lifted off the floor."""
+    z = SPACE.z - 0.78 + dz + 0.035 * math.sin(t * 0.55)
+    stand_at(SPACE.x + 0.10, SPACE.y + 0.15, h, heading=math.radians(-10 + 6 * math.sin(t * 0.21)), z=z)
+    you.rotation_euler.x = math.radians(-14 + 4 * math.sin(t * 0.33))       # leaning back a little, as people float
+    you.rotation_euler.y = math.radians(5 * math.sin(t * 0.27 + 1))
     pose(None)
-    for nm, ax, deg in (("thigh_l", "X", -22), ("thigh_r", "X", -18), ("calf_l", "X", 38), ("calf_r", "X", 30),
-                        ("spine_02", "X", 6), ("neck_01", "X", 8)):
+    sw = lambda k, ph: k * math.sin(t * 0.5 + ph)
+    for nm, deg in (("thigh_l", -42 + sw(4, 0.0)), ("thigh_r", -36 + sw(4, 1.3)), ("calf_l", 58 + sw(5, 0.4)),
+                    ("calf_r", 50 + sw(5, 2.0)), ("spine_01", 7), ("spine_02", 5), ("neck_01", 6 + sw(2, 0.7)),
+                    ("foot_l", 22), ("foot_r", 18)):
         pb = you.pose.bones[nm]
         pb.rotation_mode = "XYZ"
-        pb.rotation_euler = Matrix.Rotation(math.radians(deg + 3 * math.sin(t * 0.6 + len(nm))), 3, ax).to_euler()
-    arms((-0.30, -0.30, 1.02 + 0.03 * math.sin(t)), (0.31, -0.28, 1.06 + 0.03 * math.sin(t + 1)),)
-    grip(-1, 0.25)
-    grip(1, 0.25)
+        pb.rotation_euler = (math.radians(deg), 0, 0)
+    # the rig rests with its legs splayed; draw the knees in to about hip width, feet a little closer
+    you.pose.bones["thigh_l"].rotation_euler.z = math.radians(12)
+    you.pose.bones["thigh_r"].rotation_euler.z = math.radians(-12)
+    arms(None, None)
+    # angles solved against joint positions: elbows forward of the shoulders and below them, hands drifting at chest height
+    for nm, rot in (("upperarm_l", (40 + sw(4, 0.3), 0, -10)), ("upperarm_r", (36 + sw(4, 1.6), 0, 12)),
+                    ("lowerarm_l", (30 + sw(5, 0.9), 0, 0)), ("lowerarm_r", (36 + sw(5, 2.4), 0, 0)),
+                    ("hand_l", (10, 0, 0)), ("hand_r", (12, 0, 0))):
+        pb = you.pose.bones[nm]
+        pb.rotation_mode = "XYZ"
+        pb.rotation_euler = tuple(math.radians(a) for a in rot)
+    grip(-1, 0.30)
+    grip(1, 0.35)
     alive(t)
 
 
 def s_space(t, t0, t1):
-    """16: 'Astronauts get it worse: ...'  floating inside the station, the Earth through the window behind."""
+    """16: 'Astronauts get it worse: ...'  floating in the cupola, the Earth filling the windows behind him."""
     _space(t)
     _float(t, H_MORNING)
-    c = SPACE + Vector((0.05, 0.3, 0.05))
-    drift(t, t0, t1, (SPACE + Vector((0.75, -0.98, 0.25)), c, 20), (SPACE + Vector((0.55, -0.95, 0.2)), c, 22),
-          focus_pt=SPACE + Vector((0.15, 0.05, 0.3)), fstop=4.0)
+    drift(t, t0, t1, (SPACE + Vector((0.50, -1.00, 0.45)), SPACE + Vector((0.02, 0.9, -0.02)), 19),
+          (SPACE + Vector((0.40, -0.94, 0.42)), SPACE + Vector((0.03, 0.9, 0.0)), 20),
+          focus_pt=SPACE + Vector((0.10, 0.15, 0.35)), fstop=4.0)
+    HANDHELD[0] = 0.7
 
 
 def s_space_grow(t, t0, t1):
@@ -1649,19 +1756,23 @@ def s_space_grow(t, t0, t1):
     _space(t)
     g = ramp(t, W("grow") - 0.2, W("percent") + 0.3)
     h = H_MORNING * (1 + 0.03 * g)
-    _float(t, h)
-    top0 = you.location.z + H_MORNING + 0.005
-    side = Vector((you.location.x + 0.30, you.location.y - 0.20, 0))
+    _float(t, h, dz=-0.30)    # drifted lower, clear of the ceiling, so the bars and the cupola read
+    bpy.context.view_layer.update()
+    head = you.matrix_world @ you.pose.bones["head"].tail
+    head0 = head - Vector((0, 0, H_MORNING * 0.03 * g * 0.92))
+    side = Vector((head.x + 0.26, head.y - 0.10, 0))
     GROW_BEFORE.hide_render = t < W("grow") - 0.3
-    GROW_BEFORE.location = (side.x, side.y, top0)
+    GROW_BEFORE.location = (side.x, side.y, head0.z + 0.06)
     GROW_AFTER.hide_render = g < 0.02
-    GROW_AFTER.location = (side.x, side.y - 0.01, you.location.z + h + 0.005)
+    GROW_AFTER.location = (side.x, side.y - 0.01, head.z + 0.06)
     L_GROW.hide_render = t < W("percent") - 0.3
-    L_GROW.location = (side.x, side.y - 0.02, top0 + 0.10)
+    L_GROW.location = (side.x, side.y - 0.02, head.z + 0.14)
     L_GROW.rotation_euler = (math.radians(90), 0, 0)
-    c = SPACE + Vector((0.12, 0.25, 0.42))
-    drift(t, t0, t1, (SPACE + Vector((0.80, -1.02, 0.50)), c, 22), (SPACE + Vector((0.70, -0.98, 0.52)), c, 23),
-          focus_pt=SPACE + Vector((0.15, 0.05, 0.6)), fstop=4.0)
+    c = head + Vector((0.12, 0.05, -0.04))       # between his face and the bars, so the label, bars and face all sit in frame
+    cy = (SPACE.y - 0.92) - c.y                 # stay inside the module (its front wall is 1.1 m from the centre line)
+    drift(t, t0, t1, (c + Vector((0.24, cy, -0.10)), c - Vector((0, 0, 0.10)), 21), (c + Vector((0.20, cy + 0.10, -0.09)), c - Vector((0, 0, 0.08)), 22),
+          focus_pt=head, fstop=3.2)
+    HANDHELD[0] = 0.7
 
 
 def s_sleep(t, t0, t1):
