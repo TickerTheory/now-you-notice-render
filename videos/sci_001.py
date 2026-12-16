@@ -47,7 +47,7 @@ def WA(word, after):
     return min(w["start"] for w in WORDS if w["word"].lower().strip(",.:?!") == word.lower() and w["start"] > after)
 
 
-FPS = 24
+FPS = 30
 END = round(WORDS[-1]["end"] + 0.65, 2)
 FRAMES = int(END * FPS)
 
@@ -988,20 +988,20 @@ def press(side, f):
     rq = reach.normalized().rotation_difference(want)
     rest_rot = (mw @ bones["hand" + sfx].matrix_local).to_quaternion()
     down = mw @ (Vector((side * 0.21, -0.03, 0.85)) / K)
-    wrist = down.lerp(tip - rq @ reach, f)
+    wrist = down.lerp(tip - rq @ reach, f) + mw.to_3x3().normalized() @ Vector((0, -0.07, 0.02)) * math.sin(math.pi * f)
     c.influence = 1.0
-    c.use_rotation = f > 0.5
-    c.orient_weight = 1.0
+    c.use_rotation = f > 0.0
+    c.orient_weight = max(f, 0.001)
     tgt.location = wrist
     tgt.rotation_mode = "QUATERNION"
     tgt.rotation_quaternion = rq @ rest_rot
     pole.location = mw @ (Vector((side * 0.45, -0.55, 0.95)) / K)
     curl(side, f)
-    if f > 0.5:          # the solver trades a little reach for the hand's angle: walk the wrist until the tip lands
+    if f > 0.0:          # the solver trades a little reach for the hand's angle: walk the wrist until the tip lands
         for _ in range(4):
             bpy.context.view_layer.update()
             got = mw @ you.pose.bones["index_03" + sfx].tail
-            tgt.location += (tip - got) * f
+            tgt.location += (tip - got) * smooth(f)
 
 
 def s_press(t, t0, t1, side):
@@ -1336,6 +1336,55 @@ except Exception as e:      # an older Blender: render without the glow
     print("no glow:", e, flush=True)
 os.makedirs(OUT, exist_ok=True)
 
+# Motion blur: each frame is the average of several moments inside a half-frame shutter, never across a cut.
+SUBS = 1 if DRAFT else int(os.environ.get("MBLUR", 3))
+if SUBS > 1:
+    S.cycles.samples = max(8, round(S.cycles.samples * 1.0 / SUBS))
+SHUTTER = 0.5 / FPS
+
+
+def shot_range(t):
+    for i, (t0, fn) in enumerate(SHOTS):
+        t1 = SHOTS[i + 1][0] if i + 1 < len(SHOTS) else END
+        if t < t1 or i == len(SHOTS) - 1:
+            return t0, t1
+    return 0.0, END
+
+
+def render_one(t, path):
+    frame(t)
+    bpy.context.view_layer.update()
+    S.render.filepath = path
+    bpy.ops.render.render(write_still=True)
+
+
+def render_blurred(t, path):
+    if SUBS <= 1:
+        render_one(t, path)
+        return
+    import numpy as np
+    t0, t1 = shot_range(t)
+    acc = None
+    for k in range(SUBS):
+        ts = t + SHUTTER * (k / (SUBS - 1) - 0.5)
+        ts = min(max(ts, t0), t1 - 1e-4)
+        sub = path[:-4] + f".sub{k}.png"
+        render_one(ts, sub)
+        img = bpy.data.images.load(sub)
+        px = np.empty(len(img.pixels), dtype=np.float32)
+        img.pixels.foreach_get(px)
+        w, h = img.size
+        bpy.data.images.remove(img)
+        os.remove(sub)
+        acc = px if acc is None else acc + px
+    out = bpy.data.images.new("blurred", w, h, alpha=True)
+    out.pixels.foreach_set(acc / SUBS)
+    out.filepath_raw = path
+    out.file_format = "PNG"
+    out.save()
+    bpy.data.images.remove(out)
+
+
 if TIMES:
     todo = [(f"t{t:05.2f}", t) for t in TIMES]
 else:
@@ -1344,8 +1393,5 @@ for name, t in todo:
     path = os.path.join(OUT, name + ".png")
     if os.path.exists(path) and os.path.getsize(path) > 0:
         continue
-    frame(t)
-    bpy.context.view_layer.update()
-    S.render.filepath = path
-    bpy.ops.render.render(write_still=True)
+    render_blurred(t, path)
     print("rendered", name, f"t={t:.2f}", flush=True)

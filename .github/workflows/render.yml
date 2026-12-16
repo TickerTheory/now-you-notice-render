@@ -89,7 +89,8 @@ jobs:
         run: |
           v=${{ inputs.video }}
           a=${v//_/-}
-          python3 tools/finish.py frames audio/$a.mp3 audio/$a-words.json videos/${v}_sound.json "$v.mp4"
+          fps=$(grep -m1 -oP '^FPS = \K[0-9]+' videos/$v.py)
+          python3 tools/finish.py frames audio/$a.mp3 audio/$a-words.json videos/${v}_sound.json "$v.mp4" --fps "$fps"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.video }}-mp4
