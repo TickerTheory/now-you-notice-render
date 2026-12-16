@@ -11,7 +11,7 @@ on:
         required: true
         default: sci_002
       parts:
-        description: "How many runners to split the frames over (max 20)"
+        description: "How many jobs to split the frames over (20 run at once, the rest wait their turn)"
         required: true
         default: "20"
       samples:
@@ -90,7 +90,8 @@ jobs:
           v=${{ inputs.video }}
           a=${v//_/-}
           fps=$(grep -m1 -oP '^FPS = \K[0-9]+' videos/$v.py)
-          python3 tools/finish.py frames audio/$a.mp3 audio/$a-words.json videos/${v}_sound.json "$v.mp4" --fps "$fps"
+          film=$(grep -q '^FILM = True' videos/$v.py && echo --film || true)
+          python3 tools/finish.py frames audio/$a.mp3 audio/$a-words.json videos/${v}_sound.json "$v.mp4" --fps "$fps" $film
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.video }}-mp4

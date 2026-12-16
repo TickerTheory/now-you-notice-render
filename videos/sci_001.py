@@ -47,7 +47,9 @@ def WA(word, after):
     return min(w["start"] for w in WORDS if w["word"].lower().strip(",.:?!") == word.lower() and w["start"] > after)
 
 
-FPS = 30
+FPS = 60
+CLIP_FPS = 24        # the motion clips were baked at 24 frames per second
+FILM = True          # finish adds a light film grain and lens vignette
 END = round(WORDS[-1]["end"] + 0.65, 2)
 FRAMES = int(END * FPS)
 
@@ -151,7 +153,7 @@ def pose(clip=None, clip_t=0.0):
             if act.slots:
                 ad.action_slot = act.slots[0]
         lo, hi = act.frame_range
-        f = lo + (clip_t * FPS) % (hi - lo)
+        f = lo + (clip_t * CLIP_FPS) % (hi - lo)
         S.frame_set(int(f), subframe=f - int(f))
     else:
         ad.action = None
@@ -175,10 +177,159 @@ def arms(right=None, left=None, pole_r=None, pole_l=None):
             pole.location = mw @ (Vector(pl or (sgn * 0.9, 0.3, 1.2)) / K)
 
 
+random.seed(3)
+BLINKS = []
+_bt = 1.1
+while _bt < 120:
+    BLINKS.append(_bt)
+    _bt += random.uniform(2.6, 5.2)
+
+
+def alive(t):
+    """Blinks every few seconds and small shifts of gaze, like a person, not a statue."""
+    b = 0.0
+    for bt in BLINKS:
+        d = t - bt
+        if 0 <= d < 0.22:
+            b = math.sin(math.pi * d / 0.22)
+    human.morph(you, "blink_left", b)
+    human.morph(you, "blink_right", b)
+    g = 0.5 + 0.5 * math.sin(t * 0.37 + 1.0)
+    human.morph(you, "look_left", 0.10 * g)
+    human.morph(you, "look_right", 0.10 * (1 - g))
+
+
 def stand_at(x, y, heading=0.0, z=0.0, lying=False):
     you.location = (x, y, z)
     you.rotation_euler = (math.radians(-90), 0, 0) if lying else (0, 0, heading)
     you.scale = (K, K, K)
+
+
+# ------------------------------------------------------------------------------------------------- surface detail
+def detail(m, scale, bump, rough=None, coords="Object"):
+    """Fine bump and roughness variation from noise, so surfaces stop looking like smooth plastic."""
+    if m is None or not m.use_nodes:
+        return
+    nt = m.node_tree
+    p = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    if p is None or p.inputs["Normal"].is_linked:
+        return
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    nz = nt.nodes.new("ShaderNodeTexNoise")
+    nz.inputs["Scale"].default_value = scale
+    nz.inputs["Detail"].default_value = 8.0
+    nz.inputs["Roughness"].default_value = 0.6
+    nt.links.new(tc.outputs[coords], nz.inputs["Vector"])
+    bp = nt.nodes.new("ShaderNodeBump")
+    bp.inputs["Strength"].default_value = bump
+    bp.inputs["Distance"].default_value = 0.002
+    nt.links.new(nz.outputs["Fac"], bp.inputs["Height"])
+    nt.links.new(bp.outputs["Normal"], p.inputs["Normal"])
+    if rough is not None and not p.inputs["Roughness"].is_linked:
+        mr = nt.nodes.new("ShaderNodeMapRange")
+        mr.inputs["To Min"].default_value, mr.inputs["To Max"].default_value = rough
+        nt.links.new(nz.outputs["Fac"], mr.inputs["Value"])
+        nt.links.new(mr.outputs["Result"], p.inputs["Roughness"])
+
+
+for o in you.children:
+    for m in o.data.materials:
+        if "Body" in o.name:
+            detail(m, 900, 0.06, (0.38, 0.58))
+            p = next((n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+            if p:
+                p.inputs["Subsurface Weight"].default_value = 0.18
+                p.inputs["Subsurface Radius"].default_value = (1.0, 0.35, 0.2)
+                p.inputs["Subsurface Scale"].default_value = 0.01
+        elif "jeans" in o.name:
+            detail(m, 1800, 0.25, (0.80, 0.95))
+def _plain_shirt(m, color):
+    """Drop the stock print (it reads as a logo) and keep a plain cotton tee with a fine weave."""
+    nt = m.node_tree
+    p = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+    for inp in ("Base Color", "Normal", "Alpha"):
+        for l in list(p.inputs[inp].links):
+            nt.links.remove(l)
+    p.inputs["Alpha"].default_value = 1.0
+    p.inputs["Base Color"].default_value = (*color, 1)
+    p.inputs["Roughness"].default_value = 0.92
+    p.inputs["Sheen Weight"].default_value = 0.08
+    detail(m, 2600, 0.30, (0.85, 0.97))
+
+
+def _eyes(o):
+    """Clear wet corneas and a darker iris, so the eyes catch the light instead of looking milky."""
+    for m in o.data.materials:
+        nt = m.node_tree
+        p = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+        if m.name.startswith("Cornea"):
+            for l in list(p.inputs["Base Color"].links):
+                nt.links.remove(l)
+            p.inputs["Base Color"].default_value = (1, 1, 1, 1)
+            p.inputs["Roughness"].default_value = 0.02
+            p.inputs["Alpha"].default_value = 0.0
+        elif m.name.startswith("Eye"):
+            p.inputs["Coat Weight"].default_value = 1.0
+            p.inputs["Coat Roughness"].default_value = 0.02
+        elif m.name.startswith("Iris"):
+            p.inputs["Base Color"].default_value = (0.16, 0.09, 0.05, 1)
+            src = p.inputs["Base Color"].links[0].from_socket if p.inputs["Base Color"].is_linked else None
+            if src is not None:
+                mix = nt.nodes.new("ShaderNodeMix")
+                mix.data_type, mix.blend_type = "RGBA", "MULTIPLY"
+                mix.inputs["Factor"].default_value = 1.0
+                nt.links.new(src, mix.inputs["A"])
+                mix.inputs["B"].default_value = (0.42, 0.26, 0.15, 1)
+                nt.links.new(mix.outputs["Result"], p.inputs["Base Color"])
+            p.inputs["Roughness"].default_value = 0.25
+
+
+def _hair(o):
+    """Real strands over the stock hair shell: a short, combed layer with clumps and flyaways."""
+    mod = o.modifiers.new("strands", "PARTICLE_SYSTEM")
+    ps = mod.particle_system.settings
+    ps.type = "HAIR"
+    ps.count = 14000
+    ps.hair_length = 0.022
+    ps.use_advanced_hair = True
+    ps.normal_factor = 0.0012         # with advanced hair, these velocities set the strand length (metres)
+    ps.tangent_factor = 0.0045
+    ps.tangent_phase = 0.25
+    ps.child_type = "INTERPOLATED"
+    ps.rendered_child_count = 6
+    ps.child_length = 0.9
+    ps.clump_factor = 0.35
+    ps.roughness_1 = 0.004
+    ps.roughness_endpoint = 0.004
+    ps.root_radius = 0.00025
+    ps.tip_radius = 0.00005
+    ps.radius_scale = 1.0
+    hm = bpy.data.materials.new("hair strands")
+    hm.use_nodes = True
+    nt = hm.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    hb = nt.nodes.new("ShaderNodeBsdfHairPrincipled")
+    hb.parametrization = "MELANIN"
+    hb.inputs["Melanin"].default_value = 0.80
+    hb.inputs["Melanin Redness"].default_value = 0.35
+    hb.inputs["Random Color"].default_value = 0.12
+    hb.inputs["Roughness"].default_value = 0.32
+    nt.links.new(hb.outputs[0], out.inputs[0])
+    o.data.materials.append(hm)
+    ps.material = len(o.data.materials)
+
+
+for o in you.children:
+    if "tshirt" in o.name:
+        _plain_shirt(o.data.materials[0], (0.022, 0.06, 0.19))
+    elif o.name.endswith("Eyes"):
+        _eyes(o)
+    elif "Hair" in o.name:
+        _hair(o)
+for name, sc, bm in (("wall", 60, 0.04), ("trim", 120, 0.02), ("door", 90, 0.03), ("sheet", 700, 0.12),
+                     ("blanket", 500, 0.18), ("rug", 900, 0.35), ("curtain", 400, 0.15), ("wood", 200, 0.05)):
+    detail(B.MATS.get(name), sc, bm)
 
 
 # ------------------------------------------------------------------------------------------------- see-through skin
@@ -831,6 +982,7 @@ def lab_world():
 
 
 DUVET_M = B.mat("duvet over you", (0.90, 0.40, 0.30), rough=0.85)
+detail(DUVET_M, 500, 0.18)
 SLEEP_DUVET = B.box((B.BED_X, 1.15, 0.68), (1.06, 1.60, 0.20), DUVET_M, 0.06, "duvet over you")
 SLEEP_Z = 0.62
 STAND = (MX - 0.32, 2.05)
@@ -851,6 +1003,20 @@ bpy.context.collection.objects.link(CAM)
 S.camera = CAM
 CAM_DATA.sensor_fit = "VERTICAL"
 CAM_DATA.sensor_height = 36
+
+
+HANDHELD = [1.0]
+
+
+def handheld(t, amount):
+    """A calm operator's hands: slow, uneven drift of a few hundredths of a degree, never a shake."""
+    if amount <= 0:
+        return
+    rx = 0.0011 * math.sin(1.31 * t + 0.4) + 0.0006 * math.sin(2.87 * t + 1.9) + 0.00025 * math.sin(5.3 * t + 0.2)
+    rz = 0.0013 * math.sin(1.07 * t + 2.2) + 0.0005 * math.sin(3.41 * t + 0.7) + 0.0002 * math.sin(6.7 * t + 1.3)
+    ry = 0.0005 * math.sin(0.83 * t + 0.9)
+    CAM.rotation_euler = (Matrix.Rotation(rz * amount, 4, "Z") @ CAM.rotation_euler.to_matrix().to_4x4()
+                          @ Matrix.Rotation(rx * amount, 4, "X") @ Matrix.Rotation(ry * amount, 4, "Z")).to_euler()
 
 
 def camera(loc, target, lens, focus=None, fstop=4.0):
@@ -893,6 +1059,11 @@ def hide_all():
         o.hide_render = True
     for o in (LAB_KEY, LAB_RIM, LAB_FILL, BOARD_KEY):
         o.hide_render = True
+    for o in MOTES:
+        o.hide_render = True
+    HANDHELD[0] = 1.0
+    human.morph(you, "look_left", 0)
+    human.morph(you, "look_right", 0)
     xray(0)
     SLEEP_DUVET.hide_render = True
     SUN.rotation_euler = SUN_ROOM
@@ -906,6 +1077,25 @@ def hide_all():
     human.morph(you, "blink_right", 0)
 
 
+MOTE_M = B.mat("mote", (0.55, 0.80, 1.0), emit=1.2)
+MOTES = []
+random.seed(5)
+for k in range(70):
+    o = B.ball((0, 0, 0), random.uniform(0.0015, 0.004), MOTE_M)
+    o["home"] = (random.uniform(-0.9, 0.9), random.uniform(0.15, 1.6), random.uniform(1.0, 2.3))
+    o["speed"] = random.uniform(0.004, 0.012)
+    o.hide_render = True
+    MOTES.append(o)
+
+
+def motes(t):
+    """Dust drifting in the dark behind the head, far out of focus: gives the dark set depth."""
+    for o in MOTES:
+        hx, hy, hz = o["home"]
+        o.hide_render = False
+        o.location = LAB + Vector((hx + 0.02 * math.sin(t * 0.3 + hy * 7), hy, (hz + o["speed"] * t) % 1.3 + 1.0))
+
+
 def lab(t, sway=True):
     """The person at the lab, x-rayed; returns the nose tip and the head centre in world space."""
     lab_world()
@@ -916,6 +1106,7 @@ def lab(t, sway=True):
     arms(None, None)
     xray(1.0, 0.75)
     show_nose(True)
+    HANDHELD[0] = 0.5
     bpy.context.view_layer.update()
     return nose_world((0, -0.116, 1.553)), nose_world((0, -0.060, 1.570))
 
@@ -923,6 +1114,7 @@ def lab(t, sway=True):
 def board(t):
     lab_world()
     BOARD_KEY.hide_render = False
+    HANDHELD[0] = 0.35
 
 
 def head_cam(t, t0, t1, a0, a1, r0, r1, dz0=0.0, dz1=0.0, lens=55, aim=(0, -0.085, 1.560)):
@@ -931,7 +1123,7 @@ def head_cam(t, t0, t1, a0, a1, r0, r1, dz0=0.0, dz1=0.0, lens=55, aim=(0, -0.08
     a = math.radians(lerp(a0, a1, f))
     r = lerp(r0, r1, f) * NOSE_S
     loc = c + Vector((math.sin(a) * r, -math.cos(a) * r, lerp(dz0, dz1, f) * NOSE_S))
-    camera(loc, c - Vector((0, 0, 0.012 * NOSE_S)), lens)
+    camera(loc, c - Vector((0, 0, 0.012 * NOSE_S)), lens, focus=(loc - c).length, fstop=11)
 
 
 def nose_tags(open_left, alpha, swapped=False):
@@ -1007,6 +1199,7 @@ def press(side, f):
 def s_press(t, t0, t1, side):
     """1/2: 'Press one side shut and sniff.' 'Then switch.'  in the bedroom, morning."""
     daylight(1.0)
+    alive(t)
     clock(7, 10)
     stand_at(*STAND, heading=math.radians(-8))
     pose(None)
@@ -1125,6 +1318,7 @@ def s_later(t, t0, t1):
     SUN.rotation_euler = (SUN_ROOM.x + math.radians(30) * ramp(t, t0, t1), SUN_ROOM.y, SUN_ROOM.z + math.radians(40) * ramp(t, t0, t1))
     stand_at(*STAND, heading=math.radians(-8))
     pose("idle_breathe", t)
+    alive(t)
     c = Vector((STAND[0] + 0.10, STAND[1] + 0.25, 1.83))
     drift(t, t0, t1, (Vector((STAND[0] + 0.28, STAND[1] - 0.62, 1.70)), c, 34),
           (Vector((STAND[0] + 0.24, STAND[1] - 0.52, 1.71)), c, 35), focus_pt=(STAND[0], STAND[1], 1.65), fstop=5)
@@ -1289,6 +1483,7 @@ def frame(t):
             for o in TAGS + [QMARK]:          # labels turn to the camera this shot has just placed
                 if not o.hide_render:
                     o.rotation_euler = (CAM.location - o.location).to_track_quat("Z", "Y").to_euler()
+            handheld(t, HANDHELD[0])
             return
 
 
@@ -1337,7 +1532,7 @@ except Exception as e:      # an older Blender: render without the glow
 os.makedirs(OUT, exist_ok=True)
 
 # Motion blur: each frame is the average of several moments inside a half-frame shutter, never across a cut.
-SUBS = 1 if DRAFT else int(os.environ.get("MBLUR", 3))
+SUBS = 1 if DRAFT else int(os.environ.get("MBLUR", 2))
 if SUBS > 1:
     S.cycles.samples = max(8, round(S.cycles.samples * 1.0 / SUBS))
 SHUTTER = 0.5 / FPS

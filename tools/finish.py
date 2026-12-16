@@ -14,6 +14,8 @@ import sys
 
 frames, voice, words_path, sound_path, out = sys.argv[1:6]
 fps = int(sys.argv[sys.argv.index("--fps") + 1]) if "--fps" in sys.argv else 24
+film = "--film" in sys.argv          # light grain and a lens vignette, like a camera, not a screen grab
+out_fps = max(fps, 30)
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 font_dir = os.path.join(root, "assets", "fonts")
 sfx_dir = os.path.join(root, "audio", "sfx")
@@ -95,7 +97,8 @@ for i, cue in enumerate(sound["cues"]):
     labels.append(f"[s{i}]")
 parts.append("".join(labels) + f"amix=inputs={len(labels)}:normalize=0:duration=first,"
              f"apad=whole_dur={end:.3f},atrim=0:{end:.3f},loudnorm=I=-14:TP=-1.5:LRA=11[a]")
-parts.append(f"[0:v]scale=1080:1920:flags=lanczos,subtitles={ass_path}:fontsdir={font_dir},fps=30,format=yuv420p[vid]")
+look = "vignette=angle=PI/6:mode=forward,noise=c0s=5:c0f=t+u," if film else ""
+parts.append(f"[0:v]scale=1080:1920:flags=lanczos,{look}subtitles={ass_path}:fontsdir={font_dir},fps={out_fps},format=yuv420p[vid]")
 cmd = ["ffmpeg", "-y", "-loglevel", "error", *inputs, "-filter_complex", ";".join(parts),
        "-map", "[vid]", "-map", "[a]", "-c:v", "libx264", "-preset", "slow", "-crf", "18",
        "-c:a", "aac", "-b:a", "192k", "-t", f"{end:.3f}", "-movflags", "+faststart", out]
