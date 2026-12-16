@@ -1,4 +1,8 @@
-"""sci-002 "You're Taller in the Morning", rendered in Blender (style A: clean 3D). Version 2.
+"""sci-002 "You're Taller in the Morning", rendered in Blender (style A: clean 3D). Version 3: 60 fps.
+
+Version 3 (owner notes, Dec 16): no see-through body anywhere; the anatomy is its own model on a dark set. Each
+measurement is done for real: a book flat on the head against the frame, left there, a pencil line under it. The
+window behind shows the time of each measurement (sunrise, mid-morning, afternoon, night).
 
     python videos/sci_002.py -- OUT_DIR [--part P --parts N] [--times 1.0,12.5 ...] [--draft]
 
@@ -12,6 +16,7 @@ costing more height than a 25 km run. Everything is drawn at real size; nothing 
 """
 import math
 import os
+import random
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -19,7 +24,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 os.environ.setdefault("NYN_FONT", os.path.join(HERE, "..", "assets", "fonts", "Inter-ExtraBold.otf"))
 
 import bpy  # noqa: E402
-from mathutils import Matrix, Vector  # noqa: E402
+from mathutils import Matrix, Quaternion, Vector  # noqa: E402
 
 import bedroom as B  # noqa: E402  (builds the room)
 import human  # noqa: E402
@@ -43,7 +48,9 @@ def W(word, nth=0):
     return hits[nth]
 
 
-FPS = 24
+FPS = 60
+CLIP_FPS = 24        # the motion clips were baked at 24 frames per second
+FILM = True          # finish adds a light film grain and lens vignette
 END = round(WORDS[-1]["end"] + 0.65, 2)
 FRAMES = int(END * FPS)
 
@@ -69,6 +76,10 @@ def smooth(x):
 
 def ramp(t, t0, t1):
     return smooth((t - t0) / (t1 - t0)) if t1 > t0 else float(t >= t0)
+
+
+def lin(t, t0, t1):
+    return min(max((t - t0) / (t1 - t0), 0.0), 1.0) if t1 > t0 else float(t >= t0)
 
 
 def lerp(a, b, f):
@@ -128,7 +139,7 @@ def pose(clip=None, clip_t=0.0):
             if act.slots:
                 ad.action_slot = act.slots[0]
         lo, hi = act.frame_range
-        f = lo + (clip_t * FPS) % (hi - lo)
+        f = lo + (clip_t * CLIP_FPS) % (hi - lo)
         S.frame_set(int(f), subframe=f - int(f))
     else:
         ad.action = None
@@ -142,7 +153,7 @@ def pose(clip=None, clip_t=0.0):
 
 def arms(right=None, left=None):
     """right/left: None (follow the clip) or a point in the person's own space (metres, feet at 0, facing -y)."""
-    mw = you.matrix_world
+    mw = Matrix.LocRotScale(you.location, you.rotation_euler, you.scale)   # current, even before a scene update
     side = {"hand_r": (right, -1), "hand_l": (left, 1)}
     for bone, (p, sgn) in side.items():
         c, tgt, pole = ik[bone]
@@ -161,53 +172,191 @@ def stand_at(x, y, height, heading=0.0, z=0.0, lying=False):
 HAND_ON_HEAD = (0.0, -0.04, H_MORNING + 0.03)
 HAND_DOWN_R, HAND_DOWN_L = (-0.21, -0.03, 0.85), (0.21, -0.03, 0.85)
 
-# ------------------------------------------------------------------------------------------------- see-through body and the real spine
-def _xray_shader(nt):
-    lw = nt.nodes.new("ShaderNodeLayerWeight")
-    lw.inputs["Blend"].default_value = 0.35
-    rng = nt.nodes.new("ShaderNodeMapRange")
-    rng.inputs["From Min"].default_value, rng.inputs["From Max"].default_value = 0.15, 0.9
-    rng.inputs["To Min"].default_value, rng.inputs["To Max"].default_value = 0.05, 0.85
-    nt.links.new(lw.outputs["Facing"], rng.inputs["Value"])
-    em = nt.nodes.new("ShaderNodeEmission")
-    em.inputs["Color"].default_value = (0.45, 0.85, 1.0, 1)
-    em.inputs["Strength"].default_value = 1.4
-    tr = nt.nodes.new("ShaderNodeBsdfTransparent")
-    mix = nt.nodes.new("ShaderNodeMixShader")
-    nt.links.new(rng.outputs["Result"], mix.inputs["Fac"])
-    nt.links.new(tr.outputs[0], mix.inputs[1])
-    nt.links.new(em.outputs[0], mix.inputs[2])
-    return mix.outputs[0]
+# ------------------------------------------------------------------------------------------------- a person, not a statue
+random.seed(3)
+BLINKS = []
+_bt = 1.1
+while _bt < 120:
+    BLINKS.append(_bt)
+    _bt += random.uniform(2.6, 5.2)
 
 
-XRAY_FACTORS = []
-for o in you.children:
+def alive(t, eyes_open=True):
+    """Blinks every few seconds and small shifts of gaze."""
+    b = 0.0
+    for bt in BLINKS:
+        d = t - bt
+        if 0 <= d < 0.22:
+            b = math.sin(math.pi * d / 0.22)
+    if not eyes_open:
+        b = 1.0
+    human.morph(you, "blink_left", b)
+    human.morph(you, "blink_right", b)
+    g = 0.5 + 0.5 * math.sin(t * 0.37 + 1.0)
+    human.morph(you, "look_left", 0.10 * g)
+    human.morph(you, "look_right", 0.10 * (1 - g))
+
+
+# ------------------------------------------------------------------------------------------------- surface detail
+def detail(m, scale, bump, rough=None, coords="Object"):
+    """Fine bump and roughness variation from noise, so surfaces stop looking like smooth plastic."""
+    if m is None or not m.use_nodes:
+        return
+    nt = m.node_tree
+    p = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    if p is None or p.inputs["Normal"].is_linked:
+        return
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    nz = nt.nodes.new("ShaderNodeTexNoise")
+    nz.inputs["Scale"].default_value = scale
+    nz.inputs["Detail"].default_value = 8.0
+    nz.inputs["Roughness"].default_value = 0.6
+    nt.links.new(tc.outputs[coords], nz.inputs["Vector"])
+    bp = nt.nodes.new("ShaderNodeBump")
+    bp.inputs["Strength"].default_value = bump
+    bp.inputs["Distance"].default_value = 0.002
+    nt.links.new(nz.outputs["Fac"], bp.inputs["Height"])
+    nt.links.new(bp.outputs["Normal"], p.inputs["Normal"])
+    if rough is not None and not p.inputs["Roughness"].is_linked:
+        mr = nt.nodes.new("ShaderNodeMapRange")
+        mr.inputs["To Min"].default_value, mr.inputs["To Max"].default_value = rough
+        nt.links.new(nz.outputs["Fac"], mr.inputs["Value"])
+        nt.links.new(mr.outputs["Result"], p.inputs["Roughness"])
+
+
+def _plain_shirt(m, color):
+    """Drop the stock print (it reads as a logo) and keep a plain cotton tee with a fine weave."""
+    nt = m.node_tree
+    p = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+    for inp in ("Base Color", "Normal", "Alpha"):
+        for lk in list(p.inputs[inp].links):
+            nt.links.remove(lk)
+    p.inputs["Alpha"].default_value = 1.0
+    p.inputs["Base Color"].default_value = (*color, 1)
+    p.inputs["Roughness"].default_value = 0.92
+    p.inputs["Sheen Weight"].default_value = 0.08
+    detail(m, 2600, 0.30, (0.85, 0.97))
+
+
+def _eyes(o):
+    """Clear wet corneas and a darker iris, so the eyes catch the light instead of looking milky."""
     for m in o.data.materials:
-        if m is None or not m.use_nodes or m.get("xray"):
-            continue
-        m["xray"] = True
         nt = m.node_tree
-        out = next(n for n in nt.nodes if n.type == "OUTPUT_MATERIAL")
-        src = out.inputs["Surface"].links[0].from_socket
-        mix = nt.nodes.new("ShaderNodeMixShader")
-        nt.links.new(src, mix.inputs[1])
-        nt.links.new(_xray_shader(nt), mix.inputs[2])
-        nt.links.new(mix.outputs[0], out.inputs["Surface"])
-        XRAY_FACTORS.append(mix.inputs["Fac"])
-        m.surface_render_method = "BLENDED"
+        p = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+        if m.name.startswith("Cornea"):
+            for lk in list(p.inputs["Base Color"].links):
+                nt.links.remove(lk)
+            p.inputs["Base Color"].default_value = (1, 1, 1, 1)
+            p.inputs["Roughness"].default_value = 0.02
+            p.inputs["Alpha"].default_value = 0.0
+        elif m.name.startswith("Eye"):
+            p.inputs["Coat Weight"].default_value = 1.0
+            p.inputs["Coat Roughness"].default_value = 0.02
+        elif m.name.startswith("Iris"):
+            p.inputs["Base Color"].default_value = (0.16, 0.09, 0.05, 1)
+            src = p.inputs["Base Color"].links[0].from_socket if p.inputs["Base Color"].is_linked else None
+            if src is not None:
+                mix = nt.nodes.new("ShaderNodeMix")
+                mix.data_type, mix.blend_type = "RGBA", "MULTIPLY"
+                mix.inputs["Factor"].default_value = 1.0
+                nt.links.new(src, mix.inputs["A"])
+                mix.inputs["B"].default_value = (0.42, 0.26, 0.15, 1)
+                nt.links.new(mix.outputs["Result"], p.inputs["Base Color"])
+            p.inputs["Roughness"].default_value = 0.25
 
 
-def xray(f):
-    for s in XRAY_FACTORS:
-        s.default_value = f
-    for o in you.children:
-        if "Eye" in o.name or "Hair" in o.name or "Teeth" in o.name or "Tongue" in o.name:
-            o.hide_render = f > 0.5
-    for o in SPINE:
-        o.hide_render = f < 0.02
+def _hair(o):
+    """Real strands over the stock hair shell: a short, combed layer with clumps and flyaways."""
+    mod = o.modifiers.new("strands", "PARTICLE_SYSTEM")
+    ps = mod.particle_system.settings
+    ps.type = "HAIR"
+    ps.count = 14000
+    ps.hair_length = 0.022
+    ps.use_advanced_hair = True
+    ps.normal_factor = 0.0012         # with advanced hair, these velocities set the strand length (metres)
+    ps.tangent_factor = 0.0045
+    ps.tangent_phase = 0.25
+    ps.child_type = "INTERPOLATED"
+    ps.rendered_child_count = 6
+    ps.child_length = 0.9
+    ps.clump_factor = 0.35
+    ps.roughness_1 = 0.004
+    ps.roughness_endpoint = 0.004
+    ps.root_radius = 0.00025
+    ps.tip_radius = 0.00005
+    ps.radius_scale = 1.0
+    hm = bpy.data.materials.new("hair strands")
+    hm.use_nodes = True
+    nt = hm.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    hb = nt.nodes.new("ShaderNodeBsdfHairPrincipled")
+    hb.parametrization = "MELANIN"
+    hb.inputs["Melanin"].default_value = 0.80
+    hb.inputs["Melanin Redness"].default_value = 0.35
+    hb.inputs["Random Color"].default_value = 0.12
+    hb.inputs["Roughness"].default_value = 0.32
+    nt.links.new(hb.outputs[0], out.inputs[0])
+    o.data.materials.append(hm)
+    ps.material = len(o.data.materials)
 
 
-BONE = B.mat("bone", (0.93, 0.88, 0.78), rough=0.45, emit=0.15)
+for _o in you.children:
+    if _o.type != "MESH":
+        continue
+    for _m in _o.data.materials:
+        if "Body" in _o.name:
+            detail(_m, 900, 0.06, (0.38, 0.58))
+            _p = next((n for n in _m.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+            if _p:
+                _p.inputs["Subsurface Weight"].default_value = 0.18
+                _p.inputs["Subsurface Radius"].default_value = (1.0, 0.35, 0.2)
+                _p.inputs["Subsurface Scale"].default_value = 0.01
+        elif "jeans" in _o.name:
+            detail(_m, 1800, 0.25, (0.80, 0.95))
+for _o in you.children:
+    if _o.type != "MESH":
+        continue
+    if "tshirt" in _o.name:
+        _plain_shirt(_o.data.materials[0], (0.022, 0.06, 0.19))
+        _dp = _o.modifiers.new("off the skin", "DISPLACE")
+        _dp.strength, _dp.mid_level = 0.004, 0.0
+    elif _o.name.endswith("Eyes"):
+        _eyes(_o)
+    elif "Hair" in _o.name:
+        _hair(_o)
+for _n, _sc, _bm in (("wall", 60, 0.04), ("trim", 120, 0.02), ("door", 90, 0.03), ("sheet", 700, 0.12),
+                     ("blanket", 500, 0.18), ("rug", 900, 0.35), ("curtain", 400, 0.15), ("wood", 200, 0.05)):
+    detail(B.MATS.get(_n), _sc, _bm)
+
+FINGERS = ("index", "middle", "ring", "pinky")
+
+
+def grip(side, amount, index=True):
+    """Close the hand around something held (a pencil, the edge of a book)."""
+    sfx = "_r" if side < 0 else "_l"
+    for f in FINGERS:
+        if f == "index" and not index:
+            continue
+        for k, a in (("01", 55), ("02", 70), ("03", 45)):
+            pb = you.pose.bones.get(f"{f}_{k}{sfx}")
+            if pb:
+                pb.rotation_mode = "XYZ"
+                pb.rotation_euler = (math.radians(a * amount), 0, 0)
+    for k, a in (("02", 30), ("03", 25)):
+        pb = you.pose.bones.get(f"thumb_{k}{sfx}")
+        if pb:
+            pb.rotation_mode = "XYZ"
+            pb.rotation_euler = (math.radians(a * amount), 0, 0)
+
+
+# ------------------------------------------------------------------------------------------------- the real spine, on its own dark set
+BONE = B.mat("bone", (0.86, 0.80, 0.68), rough=0.55, emit=0.0)
+detail(BONE, 260, 0.35, (0.45, 0.70))
+_bp0 = BONE.node_tree.nodes["Principled BSDF"]
+_bp0.inputs["Subsurface Weight"].default_value = 0.25
+_bp0.inputs["Subsurface Radius"].default_value = (1.0, 0.6, 0.4)
+_bp0.inputs["Subsurface Scale"].default_value = 0.02
 DISC = B.mat("disc", (0.30, 0.72, 1.0), rough=0.25, emit=1.5)
 with bpy.data.libraries.load(os.path.join(HERE, "..", "assets", "spine.blend")) as (src, dst):
     dst.objects = list(src.objects)
@@ -218,35 +367,6 @@ for o in SPINE:
     o.data.materials.append(DISC if ("disc" in o.name or "Nucleus" in o.name) else BONE)
     for p in o.data.polygons:
         p.use_smooth = True
-
-
-def _fit_spine():
-    """Scale and place the atlas spine (Z-Anatomy, sacrum to atlas) inside this person, then parent it."""
-    stand_at(0, 0, H_MORNING)
-    pose(None)
-    bpy.context.view_layer.update()
-    mw = you.matrix_world
-    pelvis = mw @ you.pose.bones["pelvis"].head
-    neck = mw @ you.pose.bones["head"].head
-    zs = [(o.matrix_world @ Vector(c)) for o in SPINE for c in o.bound_box]
-    z0, z1 = min(v.z for v in zs), max(v.z for v in zs)
-    ymax = max(v.y for v in zs)
-    xc = sum(v.x for v in zs) / len(zs)
-    s = (neck.z - (pelvis.z - 0.07)) / (z1 - z0)
-    dg = bpy.context.evaluated_depsgraph_get()
-    ev = _body.evaluated_get(dg)
-    back = max((ev.matrix_world @ v.co).y for v in ev.data.vertices
-               if abs((ev.matrix_world @ v.co).x) < 0.05 and 1.0 < (ev.matrix_world @ v.co).z < 1.3)
-    fit = (Matrix.Translation((pelvis.x, back - 0.012, pelvis.z - 0.07)) @ Matrix.Scale(s, 4)
-           @ Matrix.Translation((-xc, -ymax, -z0)))
-    inv = mw.inverted()
-    for o in SPINE:
-        o.matrix_world = fit @ o.matrix_world
-        o.parent = you
-        o.matrix_parent_inverse = inv
-
-
-_fit_spine()
 DISCS = [o for o in SPINE if "disc" in o.name or "Nucleus" in o.name]
 
 # ------------------------------------------------------------------------------------------------- marks on the door post
@@ -271,11 +391,16 @@ M_MORN, M_NIGHT, M_HOUR, M_MID, M_RUN, M_DAY = (mark(TEAL, "mark morning"), mark
 MARKS = [M_MORN, M_NIGHT, M_HOUR, M_MID, M_RUN, M_DAY]
 
 
+def crown(h):
+    """Height of the book's underside (and so of the pencil line) on a person of height h: hair adds a little."""
+    return h + 0.006
+
+
 def show_mark(o, z, grow):
-    """A pencil line drawn left to right as grow goes 0 -> 1."""
+    """A pencil line drawn left to right as grow goes 0 -> 1 (it ends where the pencil tip is)."""
     o.hide_render = grow <= 0.001
-    o.scale.x = max(grow, 0.001)
-    o.location = (MX - 0.03 * (1 - grow), POST_FRONT - 0.002, z)
+    o.scale.x = max(grow, 0.001) * (MARK_X1 - MARK_X0) / 0.06
+    o.location = (MARK_X0 + (MARK_X1 - MARK_X0) * grow / 2, POST_FRONT - 0.002, z)
 
 
 def label(body, size=0.0065, m=INK, align="RIGHT"):
@@ -326,6 +451,117 @@ def tape(x, z_top, alpha):
         o.location = (x - 0.008 + o.dimensions.x / 2, POST_FRONT - 0.005, z_top - mm / 1000.0)
 
 
+# ------------------------------------------------------------------------------------------------- the book and the pencil (how a height is really marked)
+COVER = B.mat("book cover", (0.05, 0.16, 0.13), rough=0.55)
+detail(COVER, 1400, 0.25, (0.45, 0.65))
+PAGES = B.mat("book pages", (0.90, 0.86, 0.76), rough=0.85)
+detail(PAGES, 3000, 0.4)
+BOOK = bpy.data.objects.new("book", None)
+bpy.context.collection.objects.link(BOOK)
+BOOK.rotation_mode = "QUATERNION"
+BOOK_W, BOOK_D, BOOK_T = 0.235, 0.165, 0.030      # along x, along y (wall to front), thickness
+_bk = [B.box((0, 0, 0), (BOOK_W, BOOK_D, 0.0035), COVER, 0.0012, "book cover bottom"),
+       B.box((0, 0, 0), (BOOK_W, BOOK_D, 0.0035), COVER, 0.0012, "book cover top"),
+       B.box((0, 0, 0), (BOOK_W - 0.008, 0.004, BOOK_T), COVER, 0.0015, "book spine"),
+       B.box((0, 0, 0), (BOOK_W - 0.010, BOOK_D - 0.010, BOOK_T - 0.007), PAGES, 0.0005, "book pages")]
+for _o, _loc in zip(_bk, ((0, 0, 0.00175), (0, 0, BOOK_T - 0.00175), (0, BOOK_D / 2 - 0.002, BOOK_T / 2),
+                          (0, -0.004, BOOK_T / 2))):
+    _o.location = _loc
+    _o.parent = BOOK
+BOOK_PARTS = _bk
+
+WOODY = B.mat("pencil wood", (0.95, 0.70, 0.12), rough=0.5)
+LEAD = B.mat("pencil lead", (0.08, 0.08, 0.09), rough=0.35)
+PINK = B.mat("eraser", (0.90, 0.45, 0.45), rough=0.8)
+PENCIL = bpy.data.objects.new("pencil", None)
+bpy.context.collection.objects.link(PENCIL)
+PENCIL.rotation_mode = "QUATERNION"
+PEN_L = 0.165
+bpy.ops.mesh.primitive_cylinder_add(radius=0.0036, depth=PEN_L - 0.03, vertices=6, location=(0, 0, 0.015 + (PEN_L - 0.03) / 2))
+_pb = B.obj_finish(bpy.context.object, WOODY, smooth=False)
+bpy.ops.mesh.primitive_cone_add(radius1=0.0036, radius2=0.0004, depth=0.017, vertices=24, location=(0, 0, 0.0085),
+                                rotation=(math.radians(180), 0, 0))
+_pt = B.obj_finish(bpy.context.object, PAGES)
+bpy.ops.mesh.primitive_cone_add(radius1=0.0012, radius2=0.0002, depth=0.004, vertices=16, location=(0, 0, 0.002),
+                                rotation=(math.radians(180), 0, 0))
+_pl = B.obj_finish(bpy.context.object, LEAD)
+_pe = B.cyl((0, 0, PEN_L - 0.006), 0.0037, 0.012, PINK, bevel=0.001, verts=24)
+_pm = B.cyl((0, 0, PEN_L - 0.0135), 0.0039, 0.004, B.METAL, bevel=0.0005, verts=24)
+PENCIL_PARTS = [_pb, _pt, _pl, _pe, _pm]
+for _o in PENCIL_PARTS:
+    _o.parent = PENCIL            # pencil space: tip at the origin, body along +z
+
+
+def show_props(book, pencil):
+    for o in BOOK_PARTS:
+        o.hide_render = not book
+    for o in PENCIL_PARTS:
+        o.hide_render = not pencil
+
+
+def _bez(a, b, c, f):
+    a, b, c = Vector(a), Vector(b), Vector(c)
+    return a.lerp(b, f).lerp(b.lerp(c, f), f)
+
+
+def _local(p):
+    """A point in the person's own space (feet at 0, facing -y, unscaled metres) to world."""
+    return Vector(you.location) + Matrix.Rotation(you.rotation_euler.z, 3, "Z") @ Vector(p)
+
+
+def book_on_head(h):
+    """The book flat on the crown, its back edge on the door casing (it covers the post where the mark goes)."""
+    return Vector((MX - 0.065, POST_FRONT - BOOK_D / 2, crown(h))), Quaternion()
+
+
+MARK_X0, MARK_X1 = MX - 0.028, MX + 0.028
+
+
+def measure(t, tb, h, mark_obj=None, keep_book=True, carry=True):
+    """One real measurement starting at time tb: the right hand lifts the book and sets it flat on the head against
+    the frame, lets go and lowers; the left hand brings the pencil up and draws a line along the book's underside,
+    then lowers it. h is the height now. Returns how much of the line is drawn (0..1)."""
+    show_props(True, carry)
+    # -- the book (right hand, on the side away from the door)
+    fb = ramp(t, tb, tb + 0.75)
+    head_loc, head_rot = book_on_head(h)
+    side_loc = _local((-0.255, -0.03, 0.78))
+    side_rot = Quaternion((0, 1, 0), math.radians(90)) @ Quaternion((0, 0, 1), math.radians(90))
+    mid_loc = _local((-0.22, -0.28, 1.45))
+    if fb >= 1.0 or not carry:
+        BOOK.location, BOOK.rotation_quaternion = head_loc, head_rot
+    else:
+        BOOK.location = _bez(side_loc, mid_loc, head_loc, fb)
+        BOOK.rotation_quaternion = side_rot.slerp(head_rot, smooth(min(fb * 1.25, 1.0)))
+    hold = 1 - ramp(t, tb + 0.80, tb + 1.25)            # let go, hand drops back to the side
+    grip_pt = BOOK.location + BOOK.rotation_quaternion @ Vector((-BOOK_W / 2 - 0.055, -0.01, BOOK_T * 0.5))
+    inv = Matrix.Rotation(-you.rotation_euler.z, 3, "Z")
+    grip_local = inv @ (grip_pt - Vector(you.location))
+    right = Vector(HAND_DOWN_R).lerp(grip_local, hold) if carry else Vector(HAND_DOWN_R)
+    if not carry:
+        right = None
+    # -- the pencil (left hand, on the door side)
+    up = ramp(t, tb + 0.55, tb + 1.05) * (1 - ramp(t, tb + 1.65, tb + 2.05))
+    g = ramp(t, tb + 1.05, tb + 1.55)
+    z = crown(h) - 0.0015
+    tip_draw = Vector((lerp(MARK_X0, MARK_X1, g), POST_FRONT - 0.002, z))
+    dir_draw = Vector((0.35, -0.55, -0.45)).normalized()
+    tip_rest = _local((0.225, -0.10, 0.70))
+    dir_rest = Vector((0.0, 0.25, 1.0)).normalized()
+    tip = _bez(tip_rest, _local((0.30, -0.35, 1.30)), tip_draw, up) if up < 1 else tip_draw
+    dvec = dir_rest.lerp(dir_draw, up).normalized()
+    PENCIL.location = tip
+    PENCIL.rotation_quaternion = Vector((0, 0, 1)).rotation_difference(dvec)
+    wrist = tip + dvec * 0.115
+    left = inv @ (wrist - Vector(you.location))
+    if carry:
+        arms(right, left)
+        grip(-1, 0.8 * hold)
+        grip(1, 0.85)
+    if mark_obj is not None:
+        show_mark(mark_obj, crown(h), g)
+    return g
+
 # ------------------------------------------------------------------------------------------------- a wall clock beside the door (tells the time in close shots)
 WC = B.box((MX - 0.20, B.WY - 0.015, 1.98), (0.16, 0.03, 0.07), B.CLOCK_FACE, 0.006, "wall clock")
 WC_TXT = B.text("6:30", (MX - 0.20, B.WY - 0.032, 1.98), 0.042, B.CLOCK_DIGITS)
@@ -367,7 +603,7 @@ SUN.data.angle = math.radians(2)
 LAMP = light("POINT", 0, (1.0, 0.62, 0.32), 0.05)
 LAMP.location = (B.NX - 0.08, 2.33, 0.90)
 MOONL = light("AREA", 0, (0.45, 0.55, 1.0), 0.9)
-MOONL.location = ((B.WX0 + B.WX1) / 2, B.WY + 0.4, 1.9)
+MOONL.location = ((B.WX0 + B.WX1) / 2 - 0.3, B.WY + 2.2, 2.6)
 look(MOONL, (-0.6, 1.2, 0.6))
 HALL = light("POINT", 60, (1.0, 0.72, 0.42), 0.05)
 HALL.location = (1.35, 3.45, 1.75)
@@ -385,21 +621,72 @@ WORLD.use_nodes = True
 BG = WORLD.node_tree.nodes["Background"]
 
 
-def daylight(d):
-    """d = 0 night, 1 morning sun."""
+# a daytime sky for the window (the room's own sky only goes from night to sunrise)
+_sk = B.SKYM.node_tree
+_dm = _sk.nodes["daymix"]
+_em = next(n for n in _sk.nodes if n.type == "EMISSION")
+_tc2 = _sk.nodes.new("ShaderNodeTexCoord")
+_sp2 = _sk.nodes.new("ShaderNodeSeparateXYZ")
+_sk.links.new(_tc2.outputs["Generated"], _sp2.inputs[0])
+_noon = _sk.nodes.new("ShaderNodeValToRGB")
+_noon.color_ramp.elements[0].position, _noon.color_ramp.elements[1].position = 0.40, 0.75
+_noon.color_ramp.elements[0].color = (1.10, 1.18, 1.30, 1)
+_noon.color_ramp.elements[1].color = (0.30, 0.52, 1.10, 1)
+_sk.links.new(_sp2.outputs["Z"], _noon.inputs["Fac"])
+_nm = _sk.nodes.new("ShaderNodeMix")
+_nm.data_type = "RGBA"
+_sk.links.new(_dm.outputs[2], _nm.inputs[6])          # colour sockets by index: the names repeat across types
+_sk.links.new(_noon.outputs["Color"], _nm.inputs[7])
+_sk.links.new(_nm.outputs[2], _em.inputs["Color"])
+NOON_MIX = _nm.inputs["Factor"]
+SUN_DISC_M = B.mat("rising sun", (1.0, 0.42, 0.10), emit=9.0)
+_dawn = next(n for n in _sk.nodes if n.type == "VALTORGB" and abs(n.color_ramp.elements[0].color[0] - 1.6) < 1e-3)
+_dawn.color_ramp.elements[0].position, _dawn.color_ramp.elements[1].position = 0.46, 0.66
+_dawn.color_ramp.elements[0].color = (2.2, 0.80, 0.30, 1)
+SUN_DISC = B.ball((0, 0, -50), 1.0, SUN_DISC_M)
+SUN_DISC.visible_shadow = False
+B.MOON_OBJ.visible_shadow = False
+
+
+def daylight(d, noon=0.0):
+    """d = 0 night, 1 sunrise; noon 0..1 turns the sunrise into full daytime (mid-morning, afternoon)."""
     B.SKY_MIX.default_value = d
-    SUN.data.energy = 3.2 * d
+    NOON_MIX.default_value = noon * d
+    SUN.data.energy = (3.2 + 2.0 * noon) * d
+    SUN.data.color = (1.0, 0.72 + 0.22 * noon, 0.45 + 0.43 * noon)
+    SUN.rotation_euler = (math.radians(-72 + 22 * noon), 0, math.radians(195))
     LAMP.data.energy = 40 * (1 - d)
     emitting(B.LAMP, 4.0 * (1 - d) + 0.2)
-    MOONL.data.energy = 90 * (1 - d)
+    MOONL.data.energy = 140 * (1 - d)
     B.MOON_OBJ.hide_render = d > 0.5
-    emitting(B.LIT_WINDOW, 5.0 * (1 - d) + 0.3)
-    emitting(B.STREETLAMP, 12 * (1 - d) + 0.5)
+    SUN_DISC.hide_render = not (d > 0.5 and noon < 0.3)
+    emitting(B.LIT_WINDOW, 5.0 * (1 - d) + 0.3 * (1 - noon))
+    emitting(B.STREETLAMP, 12 * (1 - d) + 0.5 * (1 - noon))
     STREET.data.energy = 200 * (1 - d)
-    KEY.data.energy = 26 + 10 * d
-    KEY.data.color = (1.0, 0.80 + 0.1 * d, 0.60 + 0.25 * d)
+    KEY.data.energy = 9 + 27 * d + 8 * noon * d
+    KEY.data.color = (1.0, 0.80 + 0.1 * d + 0.06 * noon, 0.60 + 0.25 * d + 0.1 * noon)
     BG.inputs[0].default_value = (0.02 + 0.4 * d, 0.025 + 0.5 * d, 0.05 + 0.75 * d, 1)
-    BG.inputs[1].default_value = 0.15 + 0.6 * d
+    BG.inputs[1].default_value = 0.15 + 0.6 * d + 0.4 * noon * d
+    lit = noon * d
+    base_color(B.HOUSE, (0.05 + 0.40 * lit, 0.05 + 0.36 * lit, 0.08 + 0.30 * lit))
+    base_color(B.TREE, (0.02 + 0.07 * lit, 0.05 + 0.16 * lit, 0.04 + 0.05 * lit))
+
+
+def base_color(m, c):
+    p = m.node_tree.nodes.get("Principled BSDF")
+    if p is not None:
+        p.inputs["Base Color"].default_value = (*c, 1)
+
+
+def sky_discs():
+    """Put the rising sun / the moon where this camera sees them through the window (upper panes)."""
+    for o, px, r in ((SUN_DISC, B.WX0 + 0.28, 0.55), (B.MOON_OBJ, B.WX1 - 0.25, 0.35)):
+        if o.hide_render:
+            continue
+        p = Vector((px, B.WY, B.WZ1 - 0.17))
+        ray = (p - CAM.location).normalized()
+        o.location = CAM.location + ray * 30.0
+        o.scale = (r, r, r)
 
 
 SUN_ROOM = SUN.rotation_euler.copy()
@@ -427,19 +714,6 @@ SPACE_FAC = _wmix.inputs["Fac"]
 def all_room_lights(on):
     for o in (LAMP, MOONL, HALL, KEY, RIM, STREET):
         o.hide_render = not on
-
-
-# ------------------------------------------------------------------------------------------------- the bed scene extras
-DUVET_M = B.mat("duvet over you", (0.90, 0.40, 0.30), rough=0.85)
-DUVET_M.surface_render_method = "BLENDED"
-SLEEP_DUVET = B.box((B.BED_X, 1.15, 0.68), (1.06, 1.60, 0.20), DUVET_M, 0.06, "duvet over you")
-SLEEP_DUVET.hide_render = True
-SLEEP_Z = 0.62
-
-
-def duvet(alpha):
-    SLEEP_DUVET.hide_render = alpha < 0.02
-    DUVET_M.node_tree.nodes["Principled BSDF"].inputs["Alpha"].default_value = alpha
 
 
 # ------------------------------------------------------------------------------------------------- the disc close-up set (far from the room)
@@ -506,6 +780,25 @@ DISC_H = _disc.dimensions.z
 ABOVE = [n for n in MAC if n in ("Vertebra L2", "Vertebra L3", "Intervertebral disc L2-L3")]
 MAC_DISC = [MAC["Intervertebral disc L3-L4"], MAC["Nucleus pulposus L3-L4"]]
 
+# the whole spine, standing on its own on the same dark set (to the side of the close-up discs)
+SPINE_C = MACRO + Vector((-2.7, 2.0, 0.0))
+bpy.context.view_layer.update()
+_sv = [o.matrix_world @ Vector(c) for o in SPINE for c in o.bound_box]
+_lo = Vector((min(v.x for v in _sv), min(v.y for v in _sv), min(v.z for v in _sv)))
+_hi = Vector((max(v.x for v in _sv), max(v.y for v in _sv), max(v.z for v in _sv)))
+SPINE_S = 1.9 / (_hi.z - _lo.z)
+_fit = Matrix.Translation(SPINE_C) @ Matrix.Scale(SPINE_S, 4) @ Matrix.Translation(-(_lo + _hi) / 2)
+for o in SPINE:
+    o.matrix_world = _fit @ o.matrix_world
+for o in SPINE:
+    o.hide_render = True
+
+
+def show_spine(on):
+    for o in SPINE:
+        o.hide_render = not on
+
+
 BACKDROP = bpy.data.materials.new("inside the back")
 BACKDROP.use_nodes = True
 _bn = BACKDROP.node_tree
@@ -513,12 +806,12 @@ _bp = _bn.nodes["Principled BSDF"]
 _bnoise = _bn.nodes.new("ShaderNodeTexNoise")
 _bnoise.inputs["Scale"].default_value = 3.0
 _bramp = _bn.nodes.new("ShaderNodeValToRGB")
-_bramp.color_ramp.elements[0].color = (0.01, 0.03, 0.07, 1)
-_bramp.color_ramp.elements[1].color = (0.05, 0.13, 0.22, 1)
+_bramp.color_ramp.elements[0].color = (0.002, 0.006, 0.014, 1)
+_bramp.color_ramp.elements[1].color = (0.012, 0.035, 0.065, 1)
 _bn.links.new(_bnoise.outputs["Fac"], _bramp.inputs["Fac"])
 _bn.links.new(_bramp.outputs["Color"], _bp.inputs["Base Color"])
 _bn.links.new(_bramp.outputs["Color"], _bp.inputs["Emission Color"])
-_bp.inputs["Emission Strength"].default_value = 1.2
+_bp.inputs["Emission Strength"].default_value = 1.0
 bpy.ops.mesh.primitive_uv_sphere_add(radius=6, location=MACRO, segments=48, ring_count=24)
 B.obj_finish(bpy.context.object, BACKDROP)
 MLIGHT = light("AREA", 0, (1.0, 0.92, 0.85), 2.0)
@@ -591,32 +884,133 @@ for i in range(-60, 61):
 B.box((0, RUNY - 2.6, 0.0), (240, 1.6, 0.12), PAVE, 0.01, "pavement far")
 B.box((0, RUNY + 2.6, 0.0), (240, 1.6, 0.12), PAVE, 0.01, "pavement near")
 B.box((0, RUNY - 14.0, -0.06), (240, 21.0, 0.1), GRASS, 0, "grass far")
-for i in range(-15, 16):
-    x = i * 7.0
-    tx, ty = x + 1.5, RUNY - 5.0 - (i % 3) * 0.8
-    B.cyl((tx, ty, 1.2), 0.11, 2.4, B.WOOD)
-    for k in range(6):   # a crown of overlapping clumps, not one ball
-        a = k * 1.05 + i
-        rr = 0.75 + 0.25 * math.sin(k * 2.3 + i)
-        B.ball((tx + math.cos(a) * 0.7, ty + math.sin(a) * 0.6, 2.7 + 0.45 * math.sin(k * 1.7)), rr,
-               LEAF if k % 2 else LEAF2, scale=(1, 1, 0.85))
-    hx, hy = x + 4.2, RUNY - 12.5
-    B.box((hx, hy, 1.6), (5.0, 4.2, 3.2), BRICK if i % 2 else B.WALL2, 0.02, "house")
-    B.box((hx, hy, 3.55), (5.3, 2.4, 0.9), ROOF, 0.01, "roof", rot=(30, 0, 0))
-    B.box((hx, hy + 0.0, 3.55), (5.3, 2.4, 0.9), ROOF, 0.01, "roof", rot=(-30, 0, 0))
-    for wx in (-1.4, 1.4):
-        B.box((hx + wx, hy + 2.11, 2.2), (0.9, 0.04, 0.8), GLASSD, 0.01, "window")
-    B.box((hx, hy + 2.11, 0.9), (0.9, 0.04, 1.8), B.DOOR, 0.01, "door")
-    if i % 2 == 0:
-        B.cyl((x + 4.0, RUNY - 1.9, 2.0), 0.05, 4.0, B.METAL)
-        B.ball((x + 4.0, RUNY - 1.9, 4.05), 0.16, B.STREETLAMP)
+_leafy = bpy.data.textures.new("leafy", "CLOUDS")
+_leafy.noise_scale = 0.45
+_leafy.noise_depth = 3
+_prng = random.Random(11)
+LEAF3 = B.mat("leaves dark", (0.06, 0.16, 0.06), rough=0.85)
+TRUNK = B.mat("trunk", (0.16, 0.11, 0.08), rough=0.9)
+
+
+def _crown(loc, r, m):
+    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=4, radius=r, location=loc)
+    o = bpy.context.object
+    d = o.modifiers.new("leafy", "DISPLACE")
+    d.texture, d.strength, d.mid_level = _leafy, r * 0.55, 0.5
+    o.scale = (1.0, 1.0, 0.8 + 0.3 * _prng.random())
+    B.obj_finish(o, m)
+    return o
+
+
+for side, y0 in ((-1, RUNY - 15.0), (1, RUNY + 16.0)):        # tree lines well back from the road, both sides
+    x = -130.0
+    while x < 130.0:
+        y = y0 + side * _prng.uniform(0, 10)
+        hgt = _prng.uniform(5.0, 9.0)
+        B.cyl((x, y, hgt * 0.3), 0.18, hgt * 0.6, TRUNK, verts=12)
+        for k in range(_prng.randint(3, 5)):
+            r = _prng.uniform(1.6, 2.8)
+            _crown((x + _prng.uniform(-1.6, 1.6), y + _prng.uniform(-1.4, 1.4), hgt * 0.62 + _prng.uniform(0, 2.2)), r,
+                   _prng.choice((LEAF, LEAF2, LEAF3)))
+        x += _prng.uniform(3.5, 6.5)
+B.box((0, RUNY + 14.0, -0.06), (240, 21.0, 0.1), GRASS, 0, "grass near")
+for i in range(-9, 10):
+    x = i * 14.0 + 4.0
+    B.cyl((x, RUNY - 1.9, 2.0), 0.05, 4.0, B.METAL)
+    B.ball((x, RUNY - 1.9, 4.05), 0.16, B.STREETLAMP)
 B.cyl((3.0, RUNY - 2.0, 1.1), 0.04, 2.2, B.METAL)
 B.box((3.0, RUNY - 1.98, 2.3), (0.9, 0.03, 0.5), SIGN, 0.01, "km sign")
 _km = B.text("25 KM", (3.0, RUNY - 1.955, 2.3), 0.26, B.LABEL)
 _km.rotation_euler = (math.radians(90), 0, math.radians(180))   # faces the runner coming toward it
 
-# ------------------------------------------------------------------------------------------------- space (an astronaut, far from everything)
+# ------------------------------------------------------------------------------------------------- space: inside a station module, the Earth through a round window
 SPACE = Vector((0.0, 300.0, 0.0))
+MOD_W, MOD_L = 2.2, 7.0          # inside width/height and length (along x)
+PANEL = B.mat("station panel", (0.74, 0.73, 0.68), rough=0.55)
+detail(PANEL, 300, 0.05, (0.45, 0.65))
+PANEL2 = B.mat("station panel worn", (0.62, 0.63, 0.62), rough=0.6)
+detail(PANEL2, 300, 0.05, (0.5, 0.7))
+KIT = B.mat("station kit", (0.20, 0.22, 0.25), rough=0.45)
+CLOTH = B.mat("station bags", (0.62, 0.60, 0.52), rough=0.95)
+detail(CLOTH, 900, 0.4)
+RAIL = B.mat("handrail", (0.55, 0.62, 0.72), rough=0.35)
+STRIP = B.mat("light strip", (1.0, 0.97, 0.92), emit=6.0)
+STATION = []
+
+
+def _sbox(loc, size, m, bevel=0.006, name="station"):
+    o = B.box(SPACE + Vector(loc), size, m, bevel, name)
+    STATION.append(o)
+    return o
+
+
+_rnd = random.Random(7)
+H2 = MOD_W / 2
+for wall in ("floor", "ceiling", "front", "back"):
+    x = -MOD_L / 2 + 0.5
+    while x < MOD_L / 2 - 0.4:
+        for k in range(4):                       # four panels across each wall
+            u = -H2 + (k + 0.5) * MOD_W / 4
+            if wall == "back" and abs(x) < 0.75 and -0.75 < u < 0.85:
+                continue                         # the window opening
+            m = PANEL if _rnd.random() < 0.7 else PANEL2
+            depth = 0.04 + 0.05 * _rnd.random()
+            if wall == "floor":
+                _sbox((x, u, -H2 - depth / 2), (0.985, MOD_W / 4 - 0.012, depth), m)
+            elif wall == "ceiling":
+                _sbox((x, u, H2 + depth / 2), (0.985, MOD_W / 4 - 0.012, depth), m)
+            elif wall == "front":
+                _sbox((x, -H2 - depth / 2, u), (0.985, depth, MOD_W / 4 - 0.012), m)
+            else:
+                _sbox((x, H2 + depth / 2, u), (0.985, depth, MOD_W / 4 - 0.012), m)
+            if _rnd.random() < 0.35:            # a stowage bag or a box of kit strapped on
+                bs = (0.30 + 0.2 * _rnd.random(), 0.22, 0.18 + 0.1 * _rnd.random())
+                mm = CLOTH if _rnd.random() < 0.6 else KIT
+                if wall == "front":
+                    _sbox((x + 0.1, -H2 + 0.11, u), (bs[0], bs[1], bs[2]), mm, 0.03)
+                elif wall == "ceiling":
+                    _sbox((x + 0.1, u, H2 - 0.09), (bs[0], bs[2], 0.18), mm, 0.03)
+        x += 1.0
+# the window: a plate with a round hole, a thick ring, and the glass
+_plate = _sbox((0, H2 + 0.03, 0.05), (1.5, 0.06, 1.6), PANEL, 0.004, "window plate")
+bpy.ops.mesh.primitive_cylinder_add(radius=0.42, depth=0.4, location=SPACE + Vector((0, H2 + 0.03, 0.05)),
+                                    rotation=(math.radians(90), 0, 0), vertices=96)
+_cut = bpy.context.object
+_cut.hide_render = True
+_cut.hide_viewport = True
+_bo = _plate.modifiers.new("hole", "BOOLEAN")
+_bo.operation, _bo.object = "DIFFERENCE", _cut
+bpy.ops.mesh.primitive_torus_add(major_radius=0.43, minor_radius=0.035, location=SPACE + Vector((0, H2 - 0.005, 0.05)),
+                                 rotation=(math.radians(90), 0, 0), major_segments=96, minor_segments=16)
+STATION.append(B.obj_finish(bpy.context.object, KIT))
+# handrails and cables along the walls, light strips on the ceiling edges
+for z in (-0.55, 0.55):
+    for yy in (-H2 + 0.07,):
+        o = B.cyl(SPACE + Vector((0, yy, z)), 0.016, MOD_L - 1.0, RAIL, rot=(0, math.radians(90), 0), verts=16)
+        STATION.append(o)
+for yy in (-H2 + 0.05, H2 - 0.05):
+    STATION.append(_sbox((0, yy, H2 - 0.05), (MOD_L - 0.8, 0.10, 0.03), STRIP, 0.004, "light strip"))
+for i in range(5):
+    o = B.cyl(SPACE + Vector((0, -H2 + 0.04 + 0.012 * i, -H2 + 0.25 + 0.03 * i)), 0.006, MOD_L - 0.6,
+              KIT if i % 2 else B.METAL, rot=(0, math.radians(90), 0), verts=10)
+    STATION.append(o)
+for x in (-MOD_L / 2, MOD_L / 2):            # end walls
+    STATION.append(_sbox((x, 0, 0), (0.06, MOD_W + 0.2, MOD_W + 0.2), PANEL2, 0.004, "end wall"))
+HULL = B.mat("station hull", (0.10, 0.10, 0.11), rough=0.7)
+for loc, size in (((0, 0, -H2 - 0.14), (MOD_L, MOD_W + 0.4, 0.04)), ((0, 0, H2 + 0.14), (MOD_L, MOD_W + 0.4, 0.04)),
+                  ((0, -H2 - 0.14, 0), (MOD_L, 0.04, MOD_W + 0.4))):
+    _sbox(loc, size, HULL, 0, "hull")
+for k, (x0, x1, z0, z1) in enumerate(((-MOD_L / 2, -0.75, -H2, H2), (0.75, MOD_L / 2, -H2, H2),
+                                      (-0.75, 0.75, -H2, -0.75), (-0.75, 0.75, 0.85, H2))):
+    _sbox(((x0 + x1) / 2, H2 + 0.14, (z0 + z1) / 2), (x1 - x0, 0.04, z1 - z0), HULL, 0, "hull back")
+for o in STATION:
+    o.hide_render = True
+STATION_LIGHTS = []
+for x in (-2.0, 0.0, 2.0):
+    lo = light("AREA", 0, (1.0, 0.96, 0.90), 0.8)
+    lo.location = SPACE + Vector((x, -0.4, H2 - 0.15))
+    look(lo, SPACE + Vector((x, -0.2, -H2)))
+    STATION_LIGHTS.append(lo)
 
 
 def _earth_mat():
@@ -624,41 +1018,46 @@ def _earth_mat():
     m.use_nodes = True
     nt = m.node_tree
     p = nt.nodes["Principled BSDF"]
+    tc = nt.nodes.new("ShaderNodeTexCoord")
     n1 = nt.nodes.new("ShaderNodeTexNoise")
-    n1.inputs["Scale"].default_value = 2.2
-    n1.inputs["Detail"].default_value = 8
+    n1.inputs["Scale"].default_value = 7.0
+    n1.inputs["Detail"].default_value = 14
+    nt.links.new(tc.outputs["Generated"], n1.inputs["Vector"])
     land = nt.nodes.new("ShaderNodeValToRGB")
-    land.color_ramp.elements[0].position, land.color_ramp.elements[1].position = 0.46, 0.50
-    land.color_ramp.elements[0].color = (0.01, 0.05, 0.20, 1)
-    land.color_ramp.elements[1].color = (0.10, 0.16, 0.06, 1)
+    land.color_ramp.elements[0].position, land.color_ramp.elements[1].position = 0.50, 0.53
+    land.color_ramp.elements[0].color = (0.004, 0.025, 0.11, 1)
+    land.color_ramp.elements[1].color = (0.09, 0.12, 0.05, 1)
     nt.links.new(n1.outputs["Fac"], land.inputs["Fac"])
     n2 = nt.nodes.new("ShaderNodeTexNoise")
-    n2.inputs["Scale"].default_value = 5.0
-    n2.inputs["Detail"].default_value = 6
+    n2.inputs["Scale"].default_value = 22.0
+    n2.inputs["Detail"].default_value = 12
+    nt.links.new(tc.outputs["Generated"], n2.inputs["Vector"])
     cl = nt.nodes.new("ShaderNodeValToRGB")
-    cl.color_ramp.elements[0].position, cl.color_ramp.elements[1].position = 0.55, 0.72
+    cl.color_ramp.elements[0].position, cl.color_ramp.elements[1].position = 0.52, 0.68
     nt.links.new(n2.outputs["Fac"], cl.inputs["Fac"])
     mix = nt.nodes.new("ShaderNodeMix")
     mix.data_type = "RGBA"
     nt.links.new(cl.outputs["Color"], mix.inputs["Factor"])
     nt.links.new(land.outputs["Color"], mix.inputs[6])
-    mix.inputs[7].default_value = (0.95, 0.96, 1.0, 1)
+    mix.inputs[7].default_value = (0.92, 0.93, 0.96, 1)
     nt.links.new(mix.outputs[2], p.inputs["Base Color"])
-    p.inputs["Roughness"].default_value = 0.6
+    p.inputs["Roughness"].default_value = 0.55
+    p.inputs["Coat Weight"].default_value = 0.2
     return m
 
 
-EARTH_C = SPACE + Vector((0, 110.0, -88.0))
-bpy.ops.mesh.primitive_uv_sphere_add(radius=75, location=EARTH_C, segments=96, ring_count=48)
-B.obj_finish(bpy.context.object, _earth_mat())
+EARTH_R = 900.0
+EARTH_C = SPACE + Vector((0, 984.0, -849.0))      # its edge sits just above the middle of the window
+bpy.ops.mesh.primitive_uv_sphere_add(radius=EARTH_R, location=EARTH_C, segments=256, ring_count=128)
+EARTH = B.obj_finish(bpy.context.object, _earth_mat())
 ATM = bpy.data.materials.new("atmosphere")
 ATM.use_nodes = True
 _an = ATM.node_tree
 _alw = _an.nodes.new("ShaderNodeLayerWeight")
-_alw.inputs["Blend"].default_value = 0.25
+_alw.inputs["Blend"].default_value = 0.12
 _aem = _an.nodes.new("ShaderNodeEmission")
-_aem.inputs["Color"].default_value = (0.35, 0.6, 1.0, 1)
-_aem.inputs["Strength"].default_value = 3.0
+_aem.inputs["Color"].default_value = (0.30, 0.55, 1.0, 1)
+_aem.inputs["Strength"].default_value = 4.0
 _atr = _an.nodes.new("ShaderNodeBsdfTransparent")
 _amx = _an.nodes.new("ShaderNodeMixShader")
 _an.links.new(_alw.outputs["Facing"], _amx.inputs["Fac"])
@@ -667,13 +1066,111 @@ _an.links.new(_aem.outputs[0], _amx.inputs[2])
 _aout = next(n for n in _an.nodes if n.type == "OUTPUT_MATERIAL")
 _an.links.new(_amx.outputs[0], _aout.inputs["Surface"])
 ATM.surface_render_method = "BLENDED"
-bpy.ops.mesh.primitive_uv_sphere_add(radius=76.5, location=EARTH_C, segments=96, ring_count=48)
-B.obj_finish(bpy.context.object, ATM)
-GROW_BEFORE = B.box((0, 0, 0), (0.34, 0.006, 0.008), TEAL, 0, "height before")
-GROW_AFTER = B.box((0, 0, 0), (0.34, 0.006, 0.008), BRACKET, 0, "height after")
-L_GROW = B.text("+3%", (0, 0, 0), 0.11, BRACKET)
+bpy.ops.mesh.primitive_uv_sphere_add(radius=EARTH_R * 1.012, location=EARTH_C, segments=256, ring_count=128)
+ATMO = B.obj_finish(bpy.context.object, ATM)
+for o in (EARTH, ATMO):
+    o.hide_render = True
+GROW_BEFORE = B.box((0, 0, 0), (0.30, 0.004, 0.006), TEAL, 0, "height before")
+GROW_AFTER = B.box((0, 0, 0), (0.30, 0.004, 0.006), BRACKET, 0, "height after")
+L_GROW = B.text("+3%", (0, 0, 0), 0.10, BRACKET)
 for o in (GROW_BEFORE, GROW_AFTER, L_GROW):
     o.hide_render = True
+
+
+def station(on):
+    for o in STATION + [EARTH, ATMO]:
+        o.hide_render = not on
+    for o in STATION_LIGHTS:
+        o.data.energy = 60 if on else 0
+
+# ------------------------------------------------------------------------------------------------- the bed scene: a duvet draped over him (built once, from his sleeping pose)
+DUVET_M = B.mat("duvet over you", (0.55, 0.60, 0.66), rough=0.92)
+detail(DUVET_M, 500, 0.18)
+SLEEP_Z = 0.62
+ROOM_DUVET = [o for o in bpy.data.objects if o.name.startswith("duvet") and o.type == "MESH"]
+DRAPE = []
+
+
+def duvet(on):
+    for o in DRAPE:
+        o.hide_render = not on
+    for o in ROOM_DUVET:
+        o.hide_render = on
+
+
+
+def asleep(t, grow_f):
+    stand_at(B.BED_X, 0.40, H_NIGHT + LOSS * grow_f, z=SLEEP_Z, lying=True)
+    pose(None)
+    arms((-0.22, 0.06, 0.92), (0.22, 0.06, 0.92))
+    alive(t, eyes_open=False)
+    duvet(True)
+
+
+def _drape():
+    """A grid over the bed; each point drops onto his body or the mattress, then the heights are softened."""
+    from mathutils.bvhtree import BVHTree
+    asleep(0.0, 0.5)
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    trees = []
+    for o in you.children:
+        if o.type == "MESH" and not any(k in o.name for k in ("Eye", "Teeth", "Tongue", "lash", "brow")):
+            ev = o.evaluated_get(dg)
+            me = ev.to_mesh()
+            verts = [ev.matrix_world @ v.co for v in me.vertices]
+            polys = [tuple(p.vertices) for p in me.polygons]
+            trees.append(BVHTree.FromPolygons(verts, polys))
+            ev.to_mesh_clear()
+    nx, ny = 70, 110
+    x0, x1, y0, y1 = B.BED_X - 0.62, B.BED_X + 0.62, 0.22, 1.78
+    top = 0.48 + 0.025
+    hz = [[top] * (nx + 1) for _ in range(ny + 1)]
+    floor = [[top] * (nx + 1) for _ in range(ny + 1)]
+    for j in range(ny + 1):
+        for i in range(nx + 1):
+            x, y = x0 + (x1 - x0) * i / nx, y0 + (y1 - y0) * j / ny
+            best = top
+            for tr in trees:
+                hit = tr.ray_cast(Vector((x, y, 2.0)), Vector((0, 0, -1)))
+                if hit[0] is not None:
+                    best = max(best, hit[0].z + 0.03)
+            floor[j][i] = best
+            edge = abs(x - B.BED_X) - 0.50
+            if edge > 0:                         # past the mattress edge the duvet hangs down
+                floor[j][i] = top - edge * 2.2
+            hz[j][i] = floor[j][i]
+    for _ in range(45):                          # soften into folds that rest on him, never through him
+        nh = [row[:] for row in hz]
+        for j in range(1, ny):
+            for i in range(1, nx):
+                avg = (hz[j - 1][i] + hz[j + 1][i] + hz[j][i - 1] + hz[j][i + 1]) / 4
+                nh[j][i] = max(floor[j][i], 0.5 * hz[j][i] + 0.5 * avg)
+        hz = nh
+    verts, faces = [], []
+    for j in range(ny + 1):
+        for i in range(nx + 1):
+            x, y = x0 + (x1 - x0) * i / nx, y0 + (y1 - y0) * j / ny
+            wob = 0.002 * math.sin(i * 0.5 + j * 0.17) * math.sin(j * 0.11 + i * 0.07)
+            verts.append((x, y, hz[j][i] + wob))
+    for j in range(ny):
+        for i in range(nx):
+            a = j * (nx + 1) + i
+            faces.append((a, a + 1, a + nx + 2, a + nx + 1))
+    me = bpy.data.meshes.new("duvet drape")
+    me.from_pydata(verts, [], faces)
+    o = bpy.data.objects.new("duvet drape", me)
+    bpy.context.collection.objects.link(o)
+    sol = o.modifiers.new("thick", "SOLIDIFY")
+    sol.thickness = 0.03
+    sol.offset = 1.0
+    o.modifiers.new("soft", "SUBSURF").render_levels = 1
+    B.obj_finish(o, DUVET_M)
+    return [o]
+
+
+DRAPE = _drape()
+
 
 # ------------------------------------------------------------------------------------------------- camera
 CAM_DATA = bpy.data.cameras.new("cam")
@@ -689,11 +1186,25 @@ def camera(loc, target, lens, focus=None, fstop=4.0):
     look(CAM, target)
     CAM_DATA.lens = lens
     CAM_DATA.clip_start = 0.005
-    CAM_DATA.clip_end = 300
+    CAM_DATA.clip_end = 3000
     CAM_DATA.dof.use_dof = focus is not None
     if focus is not None:
         CAM_DATA.dof.focus_distance = focus
         CAM_DATA.dof.aperture_fstop = fstop
+
+
+HANDHELD = [1.0]
+
+
+def handheld(t, amount):
+    """A calm operator's hands: slow, uneven drift of a few hundredths of a degree, never a shake."""
+    if amount <= 0:
+        return
+    rx = 0.0011 * math.sin(1.31 * t + 0.4) + 0.0006 * math.sin(2.87 * t + 1.9) + 0.00025 * math.sin(5.3 * t + 0.2)
+    rz = 0.0013 * math.sin(1.07 * t + 2.2) + 0.0005 * math.sin(3.41 * t + 0.7) + 0.0002 * math.sin(6.7 * t + 1.3)
+    ry = 0.0005 * math.sin(0.83 * t + 0.9)
+    CAM.rotation_euler = (Matrix.Rotation(rz * amount, 4, "Z") @ CAM.rotation_euler.to_matrix().to_4x4()
+                          @ Matrix.Rotation(rx * amount, 4, "X") @ Matrix.Rotation(ry * amount, 4, "Z")).to_euler()
 
 
 def cam_path(t, t0, t1, a, b):
@@ -712,54 +1223,68 @@ def drift(t, t0, t1, a, b, focus_pt=None, fstop=4.0):
 # ------------------------------------------------------------------------------------------------- marks, labels and the close-up framing
 STAND = (MX - 0.12, 2.37)
 ASIDE = (STAND[0] - 0.55, STAND[1] - 0.15)
-HAND_DOWN_R = (-0.21, -0.03, 0.85)
-LBL = 0.011
+LBL = 0.0125
+L_WAKE.data.body = "6:30 AM"
+L_HOUR.data.body = "7:30 AM"
+L_MID.data.body = "10:00 AM"
+L_BED.data.body = "10:30 PM"
+L_RUN.data.body = "AFTER RUN"
+L_DAY.data.body = "NORMAL DAY"
+L_NOW = label("3:40 PM", LBL)
+LABELS.append(L_NOW)
 for _o in (L_WAKE, L_HOUR, L_MID, L_RUN, L_DAY, L_BED):
     _o.data.size = LBL
-L_RUN.data.body = "AFTER RUN"
-L_19.data.size = 0.016
-L_STUDY.data.size = 0.009
+L_19.data.size = 0.017
+L_STUDY.data.size = 0.0095
 L_NOT.data.size = 0.03
-LX = MX - 0.048        # labels end here (right-aligned), on the wall left of the marks
-BRX = MX - 0.038
-TX = MX - 0.038
-ZC = H_MORNING - 0.012
-CLOSE_C = Vector((MX - 0.045, POST_FRONT, ZC))
+LX = MX - 0.040        # labels end here (right-aligned), on the wall left of the marks
+BRX = MX - 0.034
+TX = MX - 0.036
+ZC = H_MORNING - 0.004
+CLOSE_C = Vector((MX - 0.040, POST_FRONT, ZC))
 
 
-def close(t, t0, t1, dx=0.0, push=0.06):
-    """The doorframe close-up: lines, labels and tape all fit; a slow push so the picture is never still."""
-    a = (CLOSE_C + Vector((dx, -0.52, 0.004)), CLOSE_C + Vector((dx * 0.3, 0, 0)), 55)
-    b = (CLOSE_C + Vector((dx * 0.6, -0.52 + push, 0.0)), CLOSE_C + Vector((dx * 0.2, 0, 0)), 55)
+def close(t, t0, t1, dx=0.0, push=0.05):
+    """The doorframe close-up: lines, labels and tape fill the frame; a slow push so the picture is never still."""
+    a = (CLOSE_C + Vector((dx, -0.44, 0.004)), CLOSE_C + Vector((dx * 0.3, 0, 0)), 58)
+    b = (CLOSE_C + Vector((dx * 0.6, -0.44 + push, 0.0)), CLOSE_C + Vector((dx * 0.2, 0, 0)), 58)
     drift(t, t0, t1, a, b, focus_pt=CLOSE_C, fstop=8)
+    HANDHELD[0] = 0.35
 
 
 def tag(o, z, where, alpha, x=None):
     """A pencil label beside a line: 'above' it, 'below' it, or level with it ('mid')."""
-    base = {"above": z + 0.004, "below": z - 0.016, "mid": z - 0.004}[where]
+    base = {"above": z + 0.004, "below": z - 0.017, "mid": z - 0.005}[where]
     put(o, LX if x is None else x, base, alpha)
-
-
-def crown(h):
-    return h + 0.001
 
 
 def hide_all():
     for o in MARKS + LABELS + [BR, GUIDE, GROW_BEFORE, GROW_AFTER, L_GROW]:
         o.hide_render = True
     tape(0, 0, 0)
-    xray(0)
+    show_props(False, False)
+    show_spine(False)
+    station(False)
     drops(0, None)
-    duvet(0)
+    duvet(False)
+    for o in MAC.values():
+        o.hide_render = False
     MLIGHT.data.energy = MFILL.data.energy = 0
     SPACE_FAC.default_value = 0
-    SUN.rotation_euler = SUN_ROOM
     all_room_lights(True)
-    human.morph(you, "blink_left", 0)
-    human.morph(you, "blink_right", 0)
+    for k in ik.values():
+        k[0].influence = 0.0
+    grip(-1, 0)
+    grip(1, 0)
     emitting(DISC, 1.5)
     emitting(ORANGE, 2.5)
+    emitting(TEAL, 2.5)
+    human.morph(you, "look_up", 0)
     squeeze(0)
+    HANDHELD[0] = 1.0
+    you.hide_render = False
+    for o in you.children:
+        o.hide_render = False
 
 
 def bracket(z_top, length, grow):
@@ -768,111 +1293,110 @@ def bracket(z_top, length, grow):
     BR.location = (BRX, POST_FRONT - 0.003, z_top - length * grow / 2)
 
 
-def asleep(t, grow_f):
-    stand_at(B.BED_X, 0.40, H_NIGHT + LOSS * grow_f, z=SLEEP_Z, lying=True)
-    pose(None)
-    arms((-0.24, 0.05, 0.95), (0.24, 0.05, 0.95))
-    human.morph(you, "blink_left", 1)
-    human.morph(you, "blink_right", 1)
+def nobody():
+    you.hide_render = True
+    for o in you.children:
+        o.hide_render = True
+
+
+def idle(t, x, y, h, heading=0.0):
+    stand_at(x, y, h, heading=heading)
+    pose("idle_breathe", t)
+    alive(t)
+
+
+WIDE_A = ((1.25, 0.72, 1.72), (-0.45, 2.46, 1.55), 24)
+WIDE_B = ((1.08, 0.95, 1.72), (-0.40, 2.46, 1.58), 25)
+
+
+def wide_window(t, t0=None, t1=None, span=None):
+    """The window on the left, the doorframe and him on the right: one slow move across morning, day and night."""
+    f = lin(t, *(span or (SENT[2][0] - 0.1, W("little") - 0.1)))
+    loc, tgt, lens = lerp(WIDE_A[0], WIDE_B[0], f), lerp(WIDE_A[1], WIDE_B[1], f), lerp(WIDE_A[2], WIDE_B[2], f)
+    camera(loc, tgt, lens, focus=(Vector(loc) - Vector((STAND[0], STAND[1], 1.6))).length, fstop=4.0)
+    HANDHELD[0] = 0.6
 
 
 # ------------------------------------------------------------------------------------------------- shots, each placed on the narration
 def s_hook(t, t0, t1):
-    """0: 'Right now, you're shorter than you were this morning.'  Frame 1 is already inside the body."""
-    daylight(1.0)
+    """0: 'Right now, you're shorter than you were this morning.'  Afternoon: this morning's line glows a clear gap
+    above his hair. Frame 1 is the gap."""
+    daylight(1.0, noon=0.9)
     clock(15, 40)
-    stand_at(*STAND, H_MORNING - LOSS * 0.7 - 0.004 * ramp(t, t0, t1))
-    pose("idle_breathe", t + 3)
+    h = H_MORNING - 0.85 * LOSS
+    idle(t + 2, *STAND, h)
     arms(None, None)
-    xray(1.0)
-    pulse = 0.5 + 0.5 * math.sin(t * 7.0)
-    emitting(DISC, 3.0 + 5.0 * pulse)
+    human.morph(you, "look_up", 0.55 * ramp(t, t0 + 0.6, t0 + 1.4))
     show_mark(M_MORN, crown(H_MORNING), 1.0)
-    c = Vector((STAND[0], STAND[1], 1.42))
-    drift(t, t0, t1, (c + Vector((0.55, -0.95, 0.12)), c + Vector((0, 0, 0.05)), 30),
-          (c + Vector((0.40, -0.72, 0.16)), c + Vector((0, 0, 0.12)), 30))
+    emitting(TEAL, 2.5 + 2.0 * (0.5 + 0.5 * math.sin(t * 5.0)) * (1 - ramp(t, 1.2, 2.0)))
+    put(L_WAKE, MX + 0.029, crown(H_MORNING) + 0.004, ramp(t, W("morning") - 0.2, W("morning") + 0.1))
+    c = Vector((MX - 0.08, POST_FRONT - 0.07, crown(H_MORNING) - 0.085))
+    a = (c + Vector((0.26, -0.80, 0.07)), c, 50)
+    b = (c + Vector((0.20, -0.66, 0.06)), c + Vector((0, 0, -0.005)), 50)
+    drift(t, t0, t1, a, b, focus_pt=c + Vector((-0.03, 0.03, 0.03)), fstop=3.2)
+    HANDHELD[0] = 0.5
 
 
 def s_wake_head(t, t0, t1):
-    """1a: 'You lose most of today's height ...'  head beside this morning's line."""
+    """1a: 'You lose most of today's height ...'  just up: sunrise in the window, the clock beside the door."""
     daylight(1.0)
     clock_between(t, t0, SENT[1][1], (6, 30), (7, 30))
-    stand_at(*STAND, H_MORNING - FIRST_HOUR * ramp(t, t0 + 0.3, SENT[1][1]))
-    pose("idle_breathe", t)
+    idle(t, *STAND, H_MORNING - FIRST_HOUR * ramp(t, t0 + 0.3, SENT[1][1]))
     arms(None, None)
-    show_mark(M_MORN, crown(H_MORNING), 1.0)
-    tag(L_WAKE, H_MORNING, "above", ramp(t, t0 + 0.2, t0 + 0.5))
     drift(t, t0, t1, ((0.46, 1.58, 1.775), (0.05, 2.42, 1.75), 52), ((0.50, 1.50, 1.775), (0.05, 2.42, 1.74), 50),
-          focus_pt=(MX - 0.05, 2.40, 1.77), fstop=2.8)
+          focus_pt=(STAND[0], STAND[1], 1.70), fstop=2.8)
 
 
 def s_wake_clock(t, t0, t1):
     """1b: '... within an hour of waking.'  the clock races while he settles lower."""
     daylight(1.0)
     clock_between(t, SENT[1][0], SENT[1][1], (6, 30), (7, 30))
-    stand_at(*STAND, H_MORNING - FIRST_HOUR * ramp(t, SENT[1][0] + 0.3, SENT[1][1]))
-    pose("idle_breathe", t)
+    idle(t, *STAND, H_MORNING - FIRST_HOUR * ramp(t, SENT[1][0] + 0.3, SENT[1][1]))
     arms(None, None)
-    show_mark(M_MORN, crown(H_MORNING), 1.0)
     drift(t, t0, t1, ((0.55, 1.20, 1.86), (-0.02, 2.45, 1.86), 40), ((0.50, 1.32, 1.84), (-0.02, 2.45, 1.84), 42),
           focus_pt=(MX - 0.2, 2.45, 1.95), fstop=3.5)
 
 
-def s_walk(t, t0, t1):
-    """2: 'Mark your height on the doorframe at sunrise.'"""
+def s_measure_morning(t, t0, t1):
+    """2: 'Mark your height on the doorframe at sunrise.'  sun just up in the window; book, pencil, line."""
     daylight(1.0)
     clock(6, 30)
-    start, end = Vector((-1.05, 1.35)), Vector(STAND)
-    tw = t0 + 1.25
-    p = start.lerp(end, (t - t0) / 1.25) if t < tw else end
-    d = end - start
-    walk_heading = math.atan2(d.y, d.x) + math.pi / 2
-    turn = ramp(t, tw - 0.05, tw + 0.4)
-    stand_at(p.x, p.y, H_MORNING, heading=walk_heading * (1 - turn))
-    if t < tw + 0.05:
-        pose("walk", t - t0)
-        arms(None, None)
-    else:
-        pose("idle_breathe", t)
-        up = ramp(t, tw + 0.45, tw + 0.85)
-        arms(Vector(HAND_DOWN_R).lerp(Vector(HAND_ON_HEAD), up) if up > 0 else None, None)
-    show_mark(M_MORN, crown(H_MORNING), ramp(t, tw + 0.9, tw + 1.4))
-    loc, tgt, lens = cam_path(t, t0, t1, ((1.15, -0.85, 1.45), (-0.35, 2.0, 1.05), 26), ((0.85, -0.25, 1.55), (-0.05, 2.25, 1.30), 30))
-    camera(loc, tgt, lens)
+    idle(t, *STAND, H_MORNING)
+    measure(t, t0 + 0.25, H_MORNING, M_MORN)
+    wide_window(t)
 
 
 def s_timelapse(t, t0, t1):
-    """3: 'Then again at bedtime.'  the day passes in a second and a half."""
-    d = 1 - ramp(t, t0 + 0.1, t1 - 0.1)
-    daylight(d)
-    clock_between(t, t0 + 0.1, t1 - 0.1, (6, 30), (22, 30))
-    stand_at(*STAND, H_MORNING - LOSS * ramp(t, t0 + 0.1, t1 - 0.1))
-    pose("idle_breathe", t)
-    arms(None, None)
+    """3: 'Then again at bedtime.'  the day goes by in the window; the morning line waits on the frame."""
+    f = ramp(t, t0 + 0.05, t1 - 0.05)
+    d = 1 - smooth(max(0.0, (f - 0.55) / 0.45))
+    noon = math.sin(math.pi * min(f / 0.8, 1.0))
+    daylight(d, noon=noon)
+    clock_between(t, t0 + 0.05, t1 - 0.05, (6, 30), (22, 30))
+    nobody()
     show_mark(M_MORN, crown(H_MORNING), 1.0)
-    drift(t, t0, t1, ((0.85, -0.25, 1.55), (-0.05, 2.25, 1.30), 30), ((0.75, 0.30, 1.60), (0.0, 2.3, 1.40), 32))
+    wide_window(t)
 
 
 def s_bedtime(t, t0, t1):
-    """4: 'The night mark sits a little lower.'  mark, step aside, both lines."""
+    """4a: 'The night mark ...'  dark window, the moon; the same book and pencil, a lower line."""
     daylight(0)
     clock(22, 30)
-    step = ramp(t, t0 + 1.2, t0 + 2.0)
-    stand_at(STAND[0] - 0.55 * step, STAND[1] - 0.15 * step, H_NIGHT)
-    if t0 + 1.15 < t < t0 + 2.05:
-        pose("walk", t - t0)
-        arms(None, None)
-    else:
-        pose("idle_breathe", t)
-        up = ramp(t, t0, t0 + 0.3) * (1 - ramp(t, t0 + 0.95, t0 + 1.15))
-        arms(Vector(HAND_DOWN_R).lerp(Vector(HAND_ON_HEAD) - Vector((0, 0, LOSS)), up) if up > 0 else None, None)
+    idle(t, *STAND, H_NIGHT)
     show_mark(M_MORN, crown(H_MORNING), 1.0)
-    show_mark(M_NIGHT, crown(H_NIGHT), ramp(t, t0 + 0.35, t0 + 0.85))
-    tag(L_WAKE, H_MORNING, "above", ramp(t, t0 + 1.8, t0 + 2.1))
-    tag(L_BED, H_NIGHT, "below", ramp(t, t0 + 1.9, t0 + 2.2))
-    loc, tgt, lens = cam_path(t, t0, t1, ((0.75, 0.75, 1.72), (0.05, 2.4, 1.62), 34),
-                              (CLOSE_C + Vector((0.02, -0.75, 0.0)), CLOSE_C, 55))
-    camera(loc, tgt, lens, focus=(Vector(loc) - CLOSE_C).length, fstop=5.6)
+    measure(t, t0 + 0.05, H_NIGHT, M_NIGHT)
+    wide_window(t)
+
+
+def s_bedtime_close(t, t0, t1):
+    """4b: '... sits a little lower.'  the two lines, labelled with their times."""
+    daylight(0)
+    clock(22, 30)
+    idle(t, *ASIDE, H_NIGHT)
+    marks_night()
+    tag(L_WAKE, crown(H_MORNING), "above", ramp(t, t0 + 0.1, t0 + 0.4))
+    tag(L_BED, crown(H_NIGHT), "below", ramp(t, W("lower") - 0.3, W("lower")))
+    close(t, t0, t1)
 
 
 def marks_night():
@@ -884,11 +1408,10 @@ def s_study(t, t0, t1):
     """5a: 'A 1985 study put the gap ...'  the bracket grows between the lines."""
     daylight(0)
     clock(22, 30)
-    stand_at(*ASIDE, H_NIGHT)
-    pose("idle_breathe", t)
+    idle(t, *ASIDE, H_NIGHT)
     marks_night()
     bracket(crown(H_MORNING), LOSS, ramp(t, t0 + 0.2, t0 + 1.2))
-    put(L_STUDY, LX, ZC - 0.016, ramp(t, W("1985") - 0.1, W("1985") + 0.15))
+    put(L_STUDY, LX, ZC - 0.018, ramp(t, W("1985") - 0.1, W("1985") + 0.15))
     close(t, t0, t1, dx=0.01)
 
 
@@ -896,39 +1419,37 @@ def s_19mm(t, t0, t1):
     """5b: '... at about 19 millimeters.'  the count lands on 19 as he says it."""
     daylight(0)
     clock(22, 30)
-    stand_at(*ASIDE, H_NIGHT)
-    pose("idle_breathe", t)
+    idle(t, *ASIDE, H_NIGHT)
     marks_night()
     bracket(crown(H_MORNING), LOSS, 1.0)
     n = int(round(19 * ramp(t, t0, W("19") + 0.15)))
     L_19.data.body = f"{n} mm"
-    put(L_19, LX, ZC - 0.006, 1.0)
-    put(L_STUDY, LX, ZC - 0.020, 1.0)
-    a = (CLOSE_C + Vector((0.02, -0.46, 0.01)), CLOSE_C + Vector((-0.012, 0, 0)), 55)
-    b = (CLOSE_C + Vector((0.01, -0.42, 0.0)), CLOSE_C + Vector((-0.012, 0, 0)), 55)
+    put(L_19, LX, ZC - 0.008, 1.0)
+    put(L_STUDY, LX, ZC - 0.022, 1.0)
+    a = (CLOSE_C + Vector((0.02, -0.40, 0.01)), CLOSE_C + Vector((-0.012, 0, 0)), 58)
+    b = (CLOSE_C + Vector((0.01, -0.34, 0.0)), CLOSE_C + Vector((-0.012, 0, 0)), 58)
     drift(t, t0, t1, a, b, focus_pt=CLOSE_C, fstop=8)
+    HANDHELD[0] = 0.35
 
 
 def s_tape(t, t0, t1):
     """6: 'Pinch your fingers that far apart.'  a real tape measure slides in."""
     daylight(0)
     clock(22, 30)
-    stand_at(*ASIDE, H_NIGHT)
-    pose("idle_breathe", t)
+    idle(t, *ASIDE, H_NIGHT)
     marks_night()
     slide = ramp(t, t0, t0 + 0.6)
     tape(TX, crown(H_MORNING) + 0.08 * (1 - slide), slide)
     L_19.data.body = "19 mm"
-    put(L_19, LX - 0.004, ZC - 0.006, ramp(t, t0 + 0.7, t0 + 0.9))
-    close(t, t0, t1, dx=-0.01, push=0.10)
+    put(L_19, LX - 0.004, ZC - 0.008, ramp(t, t0 + 0.7, t0 + 0.9))
+    close(t, t0, t1, dx=-0.01, push=0.08)
 
 
 def s_daytakes(t, t0, t1):
-    """7: 'That's what the day takes.'  him, at night, the two lines behind him."""
+    """7: 'That's what the day takes.'  him, at night, the two lines behind him, the dark window."""
     daylight(0)
     clock(22, 30)
-    stand_at(*ASIDE, H_NIGHT, heading=math.radians(25))
-    pose("idle_breathe", t)
+    idle(t, *ASIDE, H_NIGHT, heading=math.radians(25))
     arms(None, None)
     marks_night()
     drift(t, t0, t1, ((0.40, 0.95, 1.62), (-0.28, 2.35, 1.66), 30), ((0.34, 1.05, 1.64), (-0.26, 2.35, 1.68), 31),
@@ -937,74 +1458,78 @@ def s_daytakes(t, t0, t1):
 
 def s_firsthour(t, t0, t1):
     """8: 'And over half of it goes in that first hour.'"""
-    daylight(0.15)
+    daylight(0)
     clock(22, 30)
-    stand_at(*ASIDE, H_NIGHT)
-    pose("idle_breathe", t)
+    idle(t, *ASIDE, H_NIGHT)
     marks_night()
     g = ramp(t, W("half") - 0.1, W("half") + 0.4)
     show_mark(M_HOUR, crown(H_MORNING - FIRST_HOUR), g)
     bracket(crown(H_MORNING), FIRST_HOUR, g)
-    tag(L_WAKE, H_MORNING, "above", 1.0)
-    tag(L_HOUR, H_MORNING - FIRST_HOUR, "mid", ramp(t, W("first") - 0.2, W("first") + 0.1))
-    tag(L_BED, H_NIGHT, "below", 1.0)
+    tag(L_WAKE, crown(H_MORNING), "above", 1.0)
+    tag(L_HOUR, crown(H_MORNING - FIRST_HOUR), "mid", ramp(t, W("first") - 0.2, W("first") + 0.1))
+    tag(L_BED, crown(H_NIGHT), "below", 1.0)
     close(t, t0, t1, dx=0.0)
 
 
 def s_midmorning_room(t, t0, t1):
-    """9a: 'So a check at waking ...'  morning light, 10 AM, hand on head again."""
-    daylight(1.0)
+    """9a: 'So a check at waking ...'  10 AM, full daylight in the window, the book and pencil again."""
+    daylight(1.0, noon=1.0)
     clock(10, 0)
-    stand_at(*STAND, H_MIDMORNING)
-    pose("idle_breathe", t)
-    up = ramp(t, t0 + 0.2, t0 + 0.6)
-    arms(Vector(HAND_DOWN_R).lerp(Vector(HAND_ON_HEAD) - Vector((0, 0, 0.014)), up) if up > 0 else None, None)
+    idle(t, *STAND, H_MIDMORNING)
     show_mark(M_MORN, crown(H_MORNING), 1.0)
-    drift(t, t0, t1, ((0.85, 0.55, 1.70), (0.0, 2.35, 1.70), 34), ((0.75, 0.70, 1.72), (0.0, 2.35, 1.74), 36))
+    measure(t, t0 + 0.05, H_MIDMORNING, M_MID)
+    wide_window(t, span=(t0, t1 + 4.0))
 
 
 def s_midmorning_marks(t, t0, t1):
     """9b: '... and one mid-morning won't match.'"""
-    daylight(1.0)
+    daylight(1.0, noon=1.0)
     clock(10, 0)
-    stand_at(*ASIDE, H_MIDMORNING)
-    pose("idle_breathe", t)
+    idle(t, *ASIDE, H_MIDMORNING)
     show_mark(M_MORN, crown(H_MORNING), 1.0)
-    show_mark(M_MID, crown(H_MIDMORNING), ramp(t, t0, t0 + 0.5))
-    tag(L_WAKE, H_MORNING, "above", 1.0)
-    tag(L_MID, H_MIDMORNING, "below", ramp(t, t0 + 0.3, t0 + 0.6))
-    put(L_NOT, LX - 0.004, H_MORNING - 0.018, ramp(t, W("won't") - 0.15, W("won't") + 0.1))
+    show_mark(M_MID, crown(H_MIDMORNING), 1.0)
+    tag(L_WAKE, crown(H_MORNING), "above", 1.0)
+    tag(L_MID, crown(H_MIDMORNING), "below", ramp(t, t0, t0 + 0.3))
+    put(L_NOT, LX - 0.004, crown(H_MORNING) - 0.019, ramp(t, W("won't") - 0.15, W("won't") + 0.1))
     close(t, t0, t1, dx=-0.005)
 
 
-def s_xray(t, t0, t1):
-    """10: 'The reason is the discs between the bones of your spine.'"""
+def _dark_set():
+    MLIGHT.data.energy, MFILL.data.energy = 220, 60
+    all_room_lights(False)
+    nobody()
+
+
+def s_spine(t, t0, t1):
+    """10: 'The reason is the discs between the bones of your spine.'  the real spine on its own, the discs light."""
     daylight(1.0)
-    clock(10, 0)
-    stand_at(-0.30, 1.30, H_MORNING)
-    pose("idle_breathe", t)
-    arms(None, None)
-    xray(ramp(t, t0, t0 + 0.8))
-    pulse = ramp(t, W("discs") - 0.1, W("discs") + 0.3) * (1 - ramp(t, W("bones") - 0.1, W("bones") + 0.3))
-    emitting(DISC, 1.5 + 6.0 * pulse)
-    a = math.radians(lerp(15, 80, (t - t0) / (t1 - t0)))
-    c = Vector((-0.30, 1.30, 1.15))
-    r = lerp(1.45, 1.05, (t - t0) / (t1 - t0))
-    camera(c + Vector((math.sin(a) * r, -math.cos(a) * r, 0.15)), c + Vector((0, 0, 0.05)), 32)
+    _dark_set()
+    for o in MAC.values():
+        o.hide_render = True
+    show_spine(True)
+    pulse = ramp(t, W("discs") - 0.1, W("discs") + 0.3) * (1 - 0.5 * ramp(t, W("bones") - 0.1, W("bones") + 0.4))
+    emitting(DISC, 1.5 + 7.0 * pulse)
+    f = lin(t, t0, t1)
+    a = math.radians(lerp(-25, 20, f))
+    c = SPINE_C + Vector((0, 0, lerp(0.35, -0.25, smooth(f))))
+    r = lerp(2.4, 1.6, f)
+    camera(c + Vector((math.sin(a) * r, -math.cos(a) * r, 0.12)), c, 50, focus=r, fstop=4.0)
+    HANDHELD[0] = 0.5
 
 
 def _macro_cam(t, t0, t1, a0, a1, r0, r1, z=0.18):
-    MLIGHT.data.energy, MFILL.data.energy = 220, 60
-    all_room_lights(False)
-    f = (t - t0) / (t1 - t0)
+    _dark_set()
+    f = lin(t, t0, t1)
     a = math.radians(lerp(a0, a1, f))
     r = lerp(r0, r1, f)
-    camera(MACRO + Vector((math.sin(a) * r, -math.cos(a) * r, z)), MACRO + Vector((0, 0, 0.0)), 45, focus=r, fstop=5.6)
+    camera(MACRO + Vector((math.sin(a) * r, -math.cos(a) * r, z)), MACRO, 45, focus=r, fstop=5.6)
+    HANDHELD[0] = 0.5
 
 
 def s_sponge(t, t0, t1):
     """11: 'Picture wet sponges.'"""
     daylight(1.0)
+    drops(t, "out", 0.35)
     _macro_cam(t, t0, t1, -35, -10, 3.0, 2.5, z=0.45)
 
 
@@ -1019,54 +1544,64 @@ def s_squeeze(t, t0, t1):
     _macro_cam(t, t0, t1, -10, 8, 2.2, 2.0, z=0.10)
 
 
-def s_soak(t, t0, t1):
-    """13: 'Lying down at night, they soak it back up.'"""
+def s_lie_down(t, t0, t1):
+    """13a: 'Lying down at night, ...'  asleep under the duvet, the moon in the window."""
     daylight(0)
     clock(23, 40)
-    asleep(t, ramp(t, t0 + 0.5, t1))
-    x = ramp(t, t0 + 0.4, t0 + 1.0)
-    xray(x)
-    duvet(1.0 - 0.8 * x)
-    emitting(DISC, 1.5 + 4.0 * ramp(t, t0 + 1.0, t1))
-    drift(t, t0, t1, ((B.BED_X + 0.95, 0.60, 1.85), (B.BED_X, 1.45, 0.62), 28), ((B.BED_X + 0.80, 0.85, 1.75), (B.BED_X, 1.55, 0.62), 30))
+    asleep(t, 0.2)
+    drift(t, t0, t1, ((B.BED_X + 0.95, 0.60, 1.55), (B.BED_X, 1.55, 0.70), 30),
+          ((B.BED_X + 0.85, 0.75, 1.50), (B.BED_X, 1.65, 0.70), 32), focus_pt=(B.BED_X, 1.9, 0.70), fstop=2.8)
+
+
+def s_soak(t, t0, t1):
+    """13b: '... they soak it back up.'  the disc fills again, the water comes back in; cool night light."""
+    daylight(0)
+    f = 1 - ramp(t, t0 + 0.2, t1)
+    squeeze(f)
+    drops(t, "in")
+    _macro_cam(t, t0, t1, 12, 30, 2.1, 2.3, z=0.12)
+    MLIGHT.data.energy, MFILL.data.energy = 120, 110
 
 
 def s_run_side(t, t0, t1):
-    """14a: 'Volunteers were measured before and after ...'  tracking beside the runner."""
-    daylight(1.0)
+    """14a: 'Volunteers were measured before and after ...'  tracking beside the runner, long lens."""
+    daylight(1.0, noon=0.4)
     all_room_lights(False)
-    SUN.rotation_euler = (math.radians(-50), 0, math.radians(140))
+    SUN.rotation_euler = (math.radians(-58), 0, math.radians(140))
     x = -10.0 + 2.9 * (t - t0)
     stand_at(x, RUNY, H_MORNING, heading=math.radians(90))
     pose("run", t)
+    alive(t)
     arms(None, None)
-    camera((x - 0.4, RUNY + 3.2, 1.05), (x + 0.3, RUNY, 1.0), 50, focus=3.25, fstop=2.8)
+    camera((x - 0.5, RUNY + 4.6, 1.15), (x + 0.25, RUNY, 1.05), 75, focus=4.65, fstop=1.6)
+    HANDHELD[0] = 1.6
 
 
 def s_run_front(t, t0, t1):
-    """14b: '... a 25 kilometer run.'  low and in front, the 25 KM sign passes."""
-    daylight(1.0)
+    """14b: '... a 25 kilometer run.'  low and in front, long lens, the 25 KM sign passes."""
+    daylight(1.0, noon=0.4)
     all_room_lights(False)
-    SUN.rotation_euler = (math.radians(-50), 0, math.radians(140))
+    SUN.rotation_euler = (math.radians(-58), 0, math.radians(140))
     x = 3.0 - 2.9 * (W("kilometer") + 0.6 - t)
     stand_at(x, RUNY - 0.4, H_MORNING, heading=math.radians(90))
     pose("run", t)
+    alive(t)
     arms(None, None)
-    camera((x + 4.2, RUNY + 0.9, 0.45), (x, RUNY - 0.4, 1.05), 40, focus=4.3, fstop=3.5)
+    camera((x + 7.5, RUNY + 0.9, 0.55), (x, RUNY - 0.4, 1.05), 85, focus=7.6, fstop=2.0)
+    HANDHELD[0] = 1.4
 
 
 def s_run_marks(t, t0, t1):
     """15: 'Just being up and about mattered more than the run.'"""
     daylight(0.3)
     clock(21, 0)
-    stand_at(*ASIDE, H_NIGHT)
-    pose("idle_breathe", t)
+    idle(t, *ASIDE, H_NIGHT)
     show_mark(M_MORN, crown(H_MORNING), 1.0)
     show_mark(M_RUN, crown(H_RUN), ramp(t, t0 + 0.2, t0 + 0.7))
     show_mark(M_DAY, crown(H_NIGHT), ramp(t, W("mattered") - 0.2, W("mattered") + 0.3))
-    tag(L_WAKE, H_MORNING, "above", 1.0)
-    tag(L_RUN, H_RUN, "mid", ramp(t, t0 + 0.6, t0 + 0.9))
-    tag(L_DAY, H_NIGHT, "below", ramp(t, W("mattered"), W("mattered") + 0.3))
+    tag(L_WAKE, crown(H_MORNING), "above", 1.0)
+    tag(L_RUN, crown(H_RUN), "mid", ramp(t, t0 + 0.6, t0 + 0.9))
+    tag(L_DAY, crown(H_NIGHT), "below", ramp(t, W("mattered"), W("mattered") + 0.3))
     emitting(ORANGE, 2.5 + 2.5 * ramp(t, W("mattered"), W("mattered") + 0.4))
     close(t, t0, t1, dx=0.005)
 
@@ -1076,19 +1611,37 @@ def _space(t):
     all_room_lights(False)
     B.MOON_OBJ.hide_render = True
     SPACE_FAC.default_value = 1.0
-    SUN.data.energy = 4.0
-    SUN.rotation_euler = (math.radians(60), 0, math.radians(-25))
+    station(True)
+    SUN.data.energy = 5.0
+    SUN.data.color = (1.0, 0.97, 0.92)
+    SUN.rotation_euler = (math.radians(70), 0, math.radians(170))
+
+
+def _float(t, h):
+    """Drifting in the middle of the module, slowly turning, limbs loose."""
+    z = SPACE.z - 0.95 + 0.04 * math.sin(t * 0.7)
+    stand_at(SPACE.x + 0.15, SPACE.y + 0.05, h, heading=math.radians(-12 + 5 * math.sin(t * 0.3)), z=z)
+    you.rotation_euler.x = math.radians(6 * math.sin(t * 0.45))
+    you.rotation_euler.y = math.radians(4 * math.sin(t * 0.38 + 1))
+    pose(None)
+    for nm, ax, deg in (("thigh_l", "X", -22), ("thigh_r", "X", -18), ("calf_l", "X", 38), ("calf_r", "X", 30),
+                        ("spine_02", "X", 6), ("neck_01", "X", 8)):
+        pb = you.pose.bones[nm]
+        pb.rotation_mode = "XYZ"
+        pb.rotation_euler = Matrix.Rotation(math.radians(deg + 3 * math.sin(t * 0.6 + len(nm))), 3, ax).to_euler()
+    arms((-0.30, -0.30, 1.02 + 0.03 * math.sin(t)), (0.31, -0.28, 1.06 + 0.03 * math.sin(t + 1)),)
+    grip(-1, 0.25)
+    grip(1, 0.25)
+    alive(t)
 
 
 def s_space(t, t0, t1):
-    """16: 'Astronauts get it worse: ...'  floating above the Earth."""
+    """16: 'Astronauts get it worse: ...'  floating inside the station, the Earth through the window behind."""
     _space(t)
-    stand_at(SPACE.x, SPACE.y, H_MORNING, heading=math.radians(-20 + 8 * (t - t0)), z=SPACE.z - 0.9)
-    you.rotation_euler.x = math.radians(8 * math.sin(t * 0.6))
-    pose(None)
-    arms((-0.45, -0.05, 1.05), (0.45, -0.05, 1.10))
-    drift(t, t0, t1, (SPACE + Vector((0.4, -3.6, 0.6)), SPACE + Vector((0, 0, 0.0)), 32),
-          (SPACE + Vector((0.2, -3.0, 0.5)), SPACE + Vector((0, 0, 0.05)), 32))
+    _float(t, H_MORNING)
+    c = SPACE + Vector((0.05, 0.3, 0.05))
+    drift(t, t0, t1, (SPACE + Vector((0.75, -0.98, 0.25)), c, 20), (SPACE + Vector((0.55, -0.95, 0.2)), c, 22),
+          focus_pt=SPACE + Vector((0.15, 0.05, 0.3)), fstop=4.0)
 
 
 def s_space_grow(t, t0, t1):
@@ -1096,53 +1649,52 @@ def s_space_grow(t, t0, t1):
     _space(t)
     g = ramp(t, W("grow") - 0.2, W("percent") + 0.3)
     h = H_MORNING * (1 + 0.03 * g)
-    stand_at(SPACE.x, SPACE.y, h, heading=math.radians(-20 + 8 * (t - SENT[16][0])), z=SPACE.z - 0.9)
-    pose(None)
-    arms((-0.45, -0.05, 1.05), (0.45, -0.05, 1.10))
-    xray(ramp(t, t0, t0 + 0.8))
-    emitting(DISC, 1.5 + 4.0 * g)
-    top0 = SPACE.z - 0.9 + H_MORNING + 0.005
-    side = SPACE + Vector((0.32, -0.25, 0))
+    _float(t, h)
+    top0 = you.location.z + H_MORNING + 0.005
+    side = Vector((you.location.x + 0.30, you.location.y - 0.20, 0))
     GROW_BEFORE.hide_render = t < W("grow") - 0.3
     GROW_BEFORE.location = (side.x, side.y, top0)
     GROW_AFTER.hide_render = g < 0.02
-    GROW_AFTER.location = (side.x, side.y - 0.01, SPACE.z - 0.9 + h + 0.005)
+    GROW_AFTER.location = (side.x, side.y - 0.01, you.location.z + h + 0.005)
     L_GROW.hide_render = t < W("percent") - 0.3
-    L_GROW.location = (side.x, side.y - 0.02, top0 + 0.11)
-    drift(t, t0, t1, (SPACE + Vector((0.55, -2.4, 0.55)), SPACE + Vector((0.15, 0, 0.25)), 32),
-          (SPACE + Vector((0.45, -1.9, 0.62)), SPACE + Vector((0.15, 0, 0.35)), 32))
+    L_GROW.location = (side.x, side.y - 0.02, top0 + 0.10)
+    L_GROW.rotation_euler = (math.radians(90), 0, 0)
+    c = SPACE + Vector((0.12, 0.25, 0.42))
+    drift(t, t0, t1, (SPACE + Vector((0.80, -1.02, 0.50)), c, 22), (SPACE + Vector((0.70, -0.98, 0.52)), c, 23),
+          focus_pt=SPACE + Vector((0.15, 0.05, 0.6)), fstop=4.0)
 
 
 def s_sleep(t, t0, t1):
-    """18: 'So tonight, while you sleep, you'll quietly grow back.'  then the sun comes up."""
+    """18: 'So tonight, while you sleep, you'll quietly grow back.'  then the sun comes up in the window."""
     d = ramp(t, END - 1.6, END - 0.2)
     daylight(d)
     clock_between(t, END - 1.6, END - 0.2, (23, 40), (30, 30))
     asleep(t, ramp(t, t0 + 0.5, t1 - 1.0))
-    duvet(1.0)
     loc, tgt, lens = cam_path(t, t0, END, ((B.BED_X + 0.6, 0.9, 1.35), (B.BED_X, 1.9, 0.65), 32),
                               ((0.6, -0.8, 1.6), (-0.6, 2.4, 1.3), 26))
-    camera(loc, tgt, lens)
+    camera(loc, tgt, lens, focus=(Vector(loc) - Vector((B.BED_X, 1.9, 0.7))).length, fstop=4.0)
 
 
 SHOTS = [
     (0.0, s_hook),
     (SENT[1][0] - 0.1, s_wake_head),
     (W("within") - 0.05, s_wake_clock),
-    (SENT[2][0] - 0.1, s_walk),
+    (SENT[2][0] - 0.1, s_measure_morning),
     (SENT[3][0] - 0.05, s_timelapse),
-    (SENT[4][0] - 0.1, s_bedtime),
+    (SENT[4][0] - 0.05, s_bedtime),
+    (W("little") - 0.1, s_bedtime_close),
     (SENT[5][0] - 0.15, s_study),
     (W("gap") - 0.05, s_19mm),
     (SENT[6][0] - 0.1, s_tape),
     (SENT[7][0] - 0.1, s_daytakes),
     (SENT[8][0] - 0.1, s_firsthour),
     (SENT[9][0] - 0.15, s_midmorning_room),
-    (W("one") - 0.05, s_midmorning_marks),
-    (SENT[10][0] - 0.1, s_xray),
+    (W("mid-morning") - 0.05, s_midmorning_marks),
+    (SENT[10][0] - 0.1, s_spine),
     (SENT[11][0] - 0.05, s_sponge),
     (SENT[12][0] - 0.05, s_squeeze),
-    (SENT[13][0] - 0.15, s_soak),
+    (SENT[13][0] - 0.15, s_lie_down),
+    (W("they", 0) - 0.05, s_soak),
     (SENT[14][0] - 0.1, s_run_side),
     (W("after") - 0.1, s_run_front),
     (SENT[15][0] - 0.1, s_run_marks),
@@ -1160,6 +1712,8 @@ def frame(t):
         t1 = SHOTS[i + 1][0] if i + 1 < len(SHOTS) else END
         if t < t1 or i == len(SHOTS) - 1:
             fn(t, t0, t1)
+            handheld(t, HANDHELD[0])
+            sky_discs()
             return
 
 
@@ -1174,13 +1728,84 @@ S.cycles.device = "CPU"
 S.cycles.samples = 8 if DRAFT else int(os.environ.get("SAMPLES", 28))
 S.cycles.use_denoising = True
 S.cycles.max_bounces = 6
+S.cycles.transparent_max_bounces = 32
 S.render.resolution_x, S.render.resolution_y = 720, 1280
 S.render.resolution_percentage = 50 if DRAFT else 100
 S.view_settings.view_transform = "AgX"
 S.view_settings.look = "AgX - Medium High Contrast"
 S.render.image_settings.file_format = "PNG"
 S.render.film_transparent = False
+try:
+    tree = bpy.data.node_groups.new("finish", "CompositorNodeTree")
+    S.compositing_node_group = tree
+    rl = tree.nodes.new("CompositorNodeRLayers")
+    gl = tree.nodes.new("CompositorNodeGlare")
+    out = tree.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+    go = tree.nodes.new("NodeGroupOutput")
+    for k, v in (("Type", "Bloom"), ("Quality", "High")):
+        if k in gl.inputs:
+            gl.inputs[k].default_value = v
+    if "Threshold" in gl.inputs:
+        gl.inputs["Threshold"].default_value = 1.0
+    if "Strength" in gl.inputs:
+        gl.inputs["Strength"].default_value = 0.6
+    if "Size" in gl.inputs:
+        gl.inputs["Size"].default_value = 0.5
+    tree.links.new(rl.outputs["Image"], gl.inputs["Image"])
+    tree.links.new(gl.outputs["Image"], go.inputs[0])
+    S.render.use_compositing = True
+except Exception as e:      # an older Blender: render without the glow
+    print("no glow:", e, flush=True)
 os.makedirs(OUT, exist_ok=True)
+
+# Motion blur: each frame is the average of several moments inside a half-frame shutter, never across a cut.
+SUBS = 1 if DRAFT else int(os.environ.get("MBLUR", 2))
+if SUBS > 1:
+    S.cycles.samples = max(8, round(S.cycles.samples * 1.0 / SUBS))
+SHUTTER = 0.5 / FPS
+
+
+def shot_range(t):
+    for i, (t0, fn) in enumerate(SHOTS):
+        t1 = SHOTS[i + 1][0] if i + 1 < len(SHOTS) else END
+        if t < t1 or i == len(SHOTS) - 1:
+            return t0, t1
+    return 0.0, END
+
+
+def render_one(t, path):
+    frame(t)
+    bpy.context.view_layer.update()
+    S.render.filepath = path
+    bpy.ops.render.render(write_still=True)
+
+
+def render_blurred(t, path):
+    if SUBS <= 1:
+        render_one(t, path)
+        return
+    import numpy as np
+    t0, t1 = shot_range(t)
+    acc = None
+    for k in range(SUBS):
+        ts = t + SHUTTER * (k / (SUBS - 1) - 0.5)
+        ts = min(max(ts, t0), t1 - 1e-4)
+        sub = path[:-4] + f".sub{k}.png"
+        render_one(ts, sub)
+        img = bpy.data.images.load(sub)
+        px = np.empty(len(img.pixels), dtype=np.float32)
+        img.pixels.foreach_get(px)
+        w, h = img.size
+        bpy.data.images.remove(img)
+        os.remove(sub)
+        acc = px if acc is None else acc + px
+    out = bpy.data.images.new("blurred", w, h, alpha=True)
+    out.pixels.foreach_set(acc / SUBS)
+    out.filepath_raw = path
+    out.file_format = "PNG"
+    out.save()
+    bpy.data.images.remove(out)
+
 
 if TIMES:
     todo = [(f"t{t:05.2f}", t) for t in TIMES]
@@ -1190,8 +1815,5 @@ for name, t in todo:
     path = os.path.join(OUT, name + ".png")
     if os.path.exists(path) and os.path.getsize(path) > 0:
         continue
-    frame(t)
-    bpy.context.view_layer.update()
-    S.render.filepath = path
-    bpy.ops.render.render(write_still=True)
+    render_blurred(t, path)
     print("rendered", name, f"t={t:.2f}", flush=True)
