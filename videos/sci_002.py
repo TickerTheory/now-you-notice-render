@@ -1,4 +1,4 @@
-"""sci-002 "You're Taller in the Morning", rendered in Blender (style A: clean 3D).
+"""sci-002 "You're Taller in the Morning", rendered in Blender (style A: clean 3D). Version 2.
 
     python videos/sci_002.py -- OUT_DIR [--part P --parts N] [--times 1.0,12.5 ...] [--draft]
 
@@ -24,7 +24,27 @@ from mathutils import Matrix, Vector  # noqa: E402
 import bedroom as B  # noqa: E402  (builds the room)
 import human  # noqa: E402
 
-FPS, END = 24, 57.0
+import json  # noqa: E402
+
+# Narration with exact word times (ElevenLabs, Zach). Shots are placed on these times, not hard-coded seconds.
+WORDS = json.load(open(os.path.join(HERE, "..", "audio", "sci-002-words.json")))
+SENT = []
+_cur = []
+for _w in WORDS:
+    _cur.append(_w)
+    if _w["word"][-1] in ".:?!":
+        SENT.append((_cur[0]["start"], _cur[-1]["end"]))
+        _cur = []
+
+
+def W(word, nth=0):
+    """Start time of the nth time this word is spoken."""
+    hits = [w["start"] for w in WORDS if w["word"].lower().strip(",.:?!") == word.lower()]
+    return hits[nth]
+
+
+FPS = 24
+END = round(WORDS[-1]["end"] + 0.65, 2)
 FRAMES = int(END * FPS)
 
 args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else ["out"]
@@ -313,7 +333,7 @@ B.CLOCK.data.size = 0.04
 
 
 def clock(h, m):
-    ampm = "AM" if h < 12 else "PM"
+    ampm = "AM" if h % 24 < 12 else "PM"
     hh = h % 12 or 12
     s = f"{hh}:{m:02d}"
     WC_TXT.data.body = f"{s} {ampm}"
@@ -382,13 +402,48 @@ def daylight(d):
     BG.inputs[1].default_value = 0.15 + 0.6 * d
 
 
+SUN_ROOM = SUN.rotation_euler.copy()
+
+# stars for the space shot, mixed into the world only there
+_wn = WORLD.node_tree
+_tc = _wn.nodes.new("ShaderNodeTexCoord")
+_vor = _wn.nodes.new("ShaderNodeTexVoronoi")
+_vor.inputs["Scale"].default_value = 420
+_wn.links.new(_tc.outputs["Generated"], _vor.inputs["Vector"])
+_star = _wn.nodes.new("ShaderNodeMapRange")
+_star.inputs["From Min"].default_value, _star.inputs["From Max"].default_value = 0.06, 0.0
+_star.inputs["To Min"].default_value, _star.inputs["To Max"].default_value = 0.0, 6.0
+_wn.links.new(_vor.outputs["Distance"], _star.inputs["Value"])
+_bg2 = _wn.nodes.new("ShaderNodeBackground")
+_wn.links.new(_star.outputs["Result"], _bg2.inputs["Strength"])
+_wmix = _wn.nodes.new("ShaderNodeMixShader")
+_wout = next(n for n in _wn.nodes if n.type == "OUTPUT_WORLD")
+_wn.links.new(BG.outputs[0], _wmix.inputs[1])
+_wn.links.new(_bg2.outputs[0], _wmix.inputs[2])
+_wn.links.new(_wmix.outputs[0], _wout.inputs["Surface"])
+SPACE_FAC = _wmix.inputs["Fac"]
+
+
+def all_room_lights(on):
+    for o in (LAMP, MOONL, HALL, KEY, RIM, STREET):
+        o.hide_render = not on
+
+
 # ------------------------------------------------------------------------------------------------- the bed scene extras
-SLEEP_DUVET = B.box((B.BED_X, 1.0, 0.66), (1.04, 1.25, 0.12), B.BLANKET, 0.05, "duvet over you")
+DUVET_M = B.mat("duvet over you", (0.90, 0.40, 0.30), rough=0.85)
+DUVET_M.surface_render_method = "BLENDED"
+SLEEP_DUVET = B.box((B.BED_X, 1.15, 0.68), (1.06, 1.60, 0.20), DUVET_M, 0.06, "duvet over you")
 SLEEP_DUVET.hide_render = True
+SLEEP_Z = 0.62
+
+
+def duvet(alpha):
+    SLEEP_DUVET.hide_render = alpha < 0.02
+    DUVET_M.node_tree.nodes["Principled BSDF"].inputs["Alpha"].default_value = alpha
+
 
 # ------------------------------------------------------------------------------------------------- the disc close-up set (far from the room)
 MACRO = Vector((40.0, 0.0, 1.0))
-SPONGE = None
 
 
 def _sponge_mat():
@@ -413,14 +468,15 @@ def _sponge_mat():
 
 SPONGE_M = _sponge_mat()
 MAC = {}
-for name in ("Vertebra L3", "Vertebra L4", "Intervertebral disc L3-L4", "Nucleus pulposus L3-L4"):
-    src_o = next(o for o in SPINE if o.name.startswith(name))
+for name in ("Vertebra L2", "Vertebra L3", "Vertebra L4", "Vertebra L5", "Intervertebral disc L2-L3",
+             "Intervertebral disc L3-L4", "Nucleus pulposus L3-L4", "Intervertebral disc L4-L5"):
+    src_o = next((o for o in SPINE if o.name.startswith(name)), None)
+    if src_o is None:
+        continue
     o = src_o.copy()
     o.data = src_o.data.copy()
     o.parent = None
     bpy.context.collection.objects.link(o)
-    o.data.transform(src_o.matrix_world)
-    o.matrix_world = Matrix()
     MAC[name] = o
 bpy.context.view_layer.update()
 _disc = MAC["Intervertebral disc L3-L4"]
@@ -445,15 +501,24 @@ _shift = MACRO - sum(_bb, Vector()) / 8
 for o in MAC.values():
     o.location = o.location + _shift
 MAC_HOME = {n: o.location.copy() for n, o in MAC.items()}
-MAC_TOP = MAC["Vertebra L3"]
-if os.environ.get("DEBUG_MACRO"):
-    bpy.context.view_layer.update()
-    for n, o in MAC.items():
-        zs = [(o.matrix_world @ Vector(c)) for c in o.bound_box]
-        print("MAC", n, o.hide_render, [round(min(v[i] for v in zs), 2) for i in range(3)], [round(max(v[i] for v in zs), 2) for i in range(3)], len(o.data.vertices), [m.name for m in o.data.materials])
-
+DISC_TOP = max((_disc.matrix_world @ Vector(c)).z for c in _disc.bound_box) + _shift.z
+DISC_H = _disc.dimensions.z
+ABOVE = [n for n in MAC if n in ("Vertebra L2", "Vertebra L3", "Intervertebral disc L2-L3")]
 MAC_DISC = [MAC["Intervertebral disc L3-L4"], MAC["Nucleus pulposus L3-L4"]]
-BACKDROP = B.mat("inside", (0.10, 0.03, 0.03), rough=0.9, emit=0.6)
+
+BACKDROP = bpy.data.materials.new("inside the back")
+BACKDROP.use_nodes = True
+_bn = BACKDROP.node_tree
+_bp = _bn.nodes["Principled BSDF"]
+_bnoise = _bn.nodes.new("ShaderNodeTexNoise")
+_bnoise.inputs["Scale"].default_value = 3.0
+_bramp = _bn.nodes.new("ShaderNodeValToRGB")
+_bramp.color_ramp.elements[0].color = (0.01, 0.03, 0.07, 1)
+_bramp.color_ramp.elements[1].color = (0.05, 0.13, 0.22, 1)
+_bn.links.new(_bnoise.outputs["Fac"], _bramp.inputs["Fac"])
+_bn.links.new(_bramp.outputs["Color"], _bp.inputs["Base Color"])
+_bn.links.new(_bramp.outputs["Color"], _bp.inputs["Emission Color"])
+_bp.inputs["Emission Strength"].default_value = 1.2
 bpy.ops.mesh.primitive_uv_sphere_add(radius=6, location=MACRO, segments=48, ring_count=24)
 B.obj_finish(bpy.context.object, BACKDROP)
 MLIGHT = light("AREA", 0, (1.0, 0.92, 0.85), 2.0)
@@ -465,53 +530,150 @@ look(MFILL, MACRO)
 WATER = bpy.data.materials.new("water")
 WATER.use_nodes = True
 _wp = WATER.node_tree.nodes["Principled BSDF"]
-_wp.inputs["Roughness"].default_value = 0.02
-_wp.inputs["Transmission Weight"].default_value = 1.0
+_wp.inputs["Roughness"].default_value = 0.03
+_wp.inputs["Transmission Weight"].default_value = 0.6
 _wp.inputs["IOR"].default_value = 1.33
-_wp.inputs["Base Color"].default_value = (0.8, 0.93, 1.0, 1)
+_wp.inputs["Base Color"].default_value = (0.65, 0.88, 1.0, 1)
+_wp.inputs["Emission Color"].default_value = (0.55, 0.85, 1.0, 1)
+_wp.inputs["Emission Strength"].default_value = 1.6
 DROPS = []
-for i in range(36):
-    bpy.ops.mesh.primitive_uv_sphere_add(radius=0.03, location=MACRO, segments=16, ring_count=8)
+for i in range(40):
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=0.028, location=MACRO, segments=16, ring_count=8)
     d = bpy.context.object
     B.obj_finish(d, WATER)
     DROPS.append(d)
+GUIDE_M = B.mat("before line", (1.0, 1.0, 1.0), emit=3.0)
+GUIDE = B.box((0, 0, 0), (1.15, 0.004, 0.006), GUIDE_M, 0, "disc top before")
+GUIDE.hide_render = True
 
 
-def drops(t, mode):
+def drops(t, mode, strength=1.0):
     """mode 'out': water seeps out of the squeezed disc; 'in': it soaks back; None: hidden."""
     for i, d in enumerate(DROPS):
-        if mode is None:
+        if mode is None or i >= len(DROPS) * strength:
             d.hide_render = True
             continue
         a = i * 2.39996
         phase = ((t * 0.45 + i / len(DROPS)) % 1.0)
-        r = 0.55 + phase * 0.9 if mode == "out" else 1.45 - phase * 0.9
-        z = (math.sin(i * 1.7) * 0.06)
+        r = 0.42 + phase * 0.9 if mode == "out" else 1.32 - phase * 0.9
+        z = (math.sin(i * 1.7) * 0.05)
         d.location = MACRO + Vector((math.cos(a) * r, math.sin(a) * r * 0.8, z))
         s = (1 - abs(phase - 0.5) * 2) ** 0.5
         d.scale = (s, s, s * 1.2)
         d.hide_render = s < 0.05
 
 
+def squeeze(f):
+    """f 0..1: the disc loses about a tenth of its height (true scale), the bones above come down with it."""
+    for n in ABOVE:
+        MAC[n].location = MAC_HOME[n] + Vector((0, 0, -0.10 * DISC_H * f))
+    for o in MAC_DISC:
+        o.scale = (1 + 0.025 * f, 1 + 0.025 * f, 1 - 0.10 * f)
+    disc = MAC["Intervertebral disc L3-L4"]
+    disc.location = MAC_HOME["Intervertebral disc L3-L4"] + Vector((0, 0, -0.05 * DISC_H * f))
+
+
 # ------------------------------------------------------------------------------------------------- the run (a street far from the room)
 RUNY = -60.0
-ASPHALT = B.mat("asphalt", (0.12, 0.12, 0.13), rough=0.9)
-GRASS = B.mat("grass", (0.20, 0.42, 0.16), rough=0.95)
+ASPHALT = B.mat("asphalt", (0.10, 0.10, 0.11), rough=0.85)
+LINE = B.mat("road line", (0.92, 0.90, 0.82), rough=0.6)
+GRASS = B.mat("grass", (0.16, 0.36, 0.12), rough=0.95)
 PAVE = B.mat("pavement", (0.55, 0.53, 0.50), rough=0.85)
-SIGN = B.mat("sign", (0.10, 0.45, 0.25), rough=0.5)
-B.box((0, RUNY, -0.05), (200, 3.0, 0.1), ASPHALT, 0, "road")
-B.box((0, RUNY - 2.2, -0.02), (200, 1.4, 0.06), PAVE, 0, "pavement far")
-B.box((0, RUNY - 12.0, -0.06), (200, 18.0, 0.1), GRASS, 0, "grass far")
-B.box((0, RUNY + 2.2, -0.02), (200, 1.4, 0.06), PAVE, 0, "pavement near")
-for i in range(-12, 13):
-    x = i * 8.0
-    B.ball((x + 1.5, RUNY - 6.0 - (i % 3), 1.8 + (i % 2) * 0.5), 1.4 + (i % 3) * 0.3, B.PLANT, scale=(1, 1, 1.2))
-    B.cyl((x + 1.5, RUNY - 6.0 - (i % 3), 0.6), 0.12, 1.2, B.WOOD)
-    B.box((x + 5.0, RUNY - 14.0, 2.5), (5.0, 4.0, 5.0), B.WALL2, 0.02, "house")
-    B.box((x, RUNY - 1.6, 0.01), (2.0, 0.12, 0.01), PAVE, 0, "kerb line")
-B.cyl((3.0, RUNY - 1.7, 1.0), 0.03, 2.0, B.METAL)
-_sign = B.box((3.0, RUNY - 1.69, 2.1), (0.7, 0.03, 0.42), SIGN, 0.01, "km sign")
-B.text("25 KM", (3.0, RUNY - 1.71, 2.1), 0.2, B.LABEL)
+SIGN = B.mat("sign", (0.08, 0.40, 0.22), rough=0.5)
+LEAF = B.mat("leaves", (0.13, 0.30, 0.10), rough=0.8)
+LEAF2 = B.mat("leaves light", (0.22, 0.42, 0.14), rough=0.8)
+ROOF = B.mat("roof", (0.30, 0.16, 0.12), rough=0.7)
+BRICK = B.mat("brick", (0.55, 0.32, 0.24), rough=0.8)
+GLASSD = B.mat("window dark", (0.10, 0.14, 0.18), rough=0.1)
+B.box((0, RUNY, -0.05), (240, 3.6, 0.1), ASPHALT, 0, "road")
+for i in range(-60, 61):
+    B.box((i * 2.0, RUNY, 0.001), (1.0, 0.10, 0.004), LINE, 0, "lane dash")
+B.box((0, RUNY - 2.6, 0.0), (240, 1.6, 0.12), PAVE, 0.01, "pavement far")
+B.box((0, RUNY + 2.6, 0.0), (240, 1.6, 0.12), PAVE, 0.01, "pavement near")
+B.box((0, RUNY - 14.0, -0.06), (240, 21.0, 0.1), GRASS, 0, "grass far")
+for i in range(-15, 16):
+    x = i * 7.0
+    tx, ty = x + 1.5, RUNY - 5.0 - (i % 3) * 0.8
+    B.cyl((tx, ty, 1.2), 0.11, 2.4, B.WOOD)
+    for k in range(6):   # a crown of overlapping clumps, not one ball
+        a = k * 1.05 + i
+        rr = 0.75 + 0.25 * math.sin(k * 2.3 + i)
+        B.ball((tx + math.cos(a) * 0.7, ty + math.sin(a) * 0.6, 2.7 + 0.45 * math.sin(k * 1.7)), rr,
+               LEAF if k % 2 else LEAF2, scale=(1, 1, 0.85))
+    hx, hy = x + 4.2, RUNY - 12.5
+    B.box((hx, hy, 1.6), (5.0, 4.2, 3.2), BRICK if i % 2 else B.WALL2, 0.02, "house")
+    B.box((hx, hy, 3.55), (5.3, 2.4, 0.9), ROOF, 0.01, "roof", rot=(30, 0, 0))
+    B.box((hx, hy + 0.0, 3.55), (5.3, 2.4, 0.9), ROOF, 0.01, "roof", rot=(-30, 0, 0))
+    for wx in (-1.4, 1.4):
+        B.box((hx + wx, hy + 2.11, 2.2), (0.9, 0.04, 0.8), GLASSD, 0.01, "window")
+    B.box((hx, hy + 2.11, 0.9), (0.9, 0.04, 1.8), B.DOOR, 0.01, "door")
+    if i % 2 == 0:
+        B.cyl((x + 4.0, RUNY - 1.9, 2.0), 0.05, 4.0, B.METAL)
+        B.ball((x + 4.0, RUNY - 1.9, 4.05), 0.16, B.STREETLAMP)
+B.cyl((3.0, RUNY - 2.0, 1.1), 0.04, 2.2, B.METAL)
+B.box((3.0, RUNY - 1.98, 2.3), (0.9, 0.03, 0.5), SIGN, 0.01, "km sign")
+_km = B.text("25 KM", (3.0, RUNY - 1.955, 2.3), 0.26, B.LABEL)
+_km.rotation_euler = (math.radians(90), 0, math.radians(180))   # faces the runner coming toward it
+
+# ------------------------------------------------------------------------------------------------- space (an astronaut, far from everything)
+SPACE = Vector((0.0, 300.0, 0.0))
+
+
+def _earth_mat():
+    m = bpy.data.materials.new("earth")
+    m.use_nodes = True
+    nt = m.node_tree
+    p = nt.nodes["Principled BSDF"]
+    n1 = nt.nodes.new("ShaderNodeTexNoise")
+    n1.inputs["Scale"].default_value = 2.2
+    n1.inputs["Detail"].default_value = 8
+    land = nt.nodes.new("ShaderNodeValToRGB")
+    land.color_ramp.elements[0].position, land.color_ramp.elements[1].position = 0.46, 0.50
+    land.color_ramp.elements[0].color = (0.01, 0.05, 0.20, 1)
+    land.color_ramp.elements[1].color = (0.10, 0.16, 0.06, 1)
+    nt.links.new(n1.outputs["Fac"], land.inputs["Fac"])
+    n2 = nt.nodes.new("ShaderNodeTexNoise")
+    n2.inputs["Scale"].default_value = 5.0
+    n2.inputs["Detail"].default_value = 6
+    cl = nt.nodes.new("ShaderNodeValToRGB")
+    cl.color_ramp.elements[0].position, cl.color_ramp.elements[1].position = 0.55, 0.72
+    nt.links.new(n2.outputs["Fac"], cl.inputs["Fac"])
+    mix = nt.nodes.new("ShaderNodeMix")
+    mix.data_type = "RGBA"
+    nt.links.new(cl.outputs["Color"], mix.inputs["Factor"])
+    nt.links.new(land.outputs["Color"], mix.inputs[6])
+    mix.inputs[7].default_value = (0.95, 0.96, 1.0, 1)
+    nt.links.new(mix.outputs[2], p.inputs["Base Color"])
+    p.inputs["Roughness"].default_value = 0.6
+    return m
+
+
+EARTH_C = SPACE + Vector((0, 110.0, -88.0))
+bpy.ops.mesh.primitive_uv_sphere_add(radius=75, location=EARTH_C, segments=96, ring_count=48)
+B.obj_finish(bpy.context.object, _earth_mat())
+ATM = bpy.data.materials.new("atmosphere")
+ATM.use_nodes = True
+_an = ATM.node_tree
+_alw = _an.nodes.new("ShaderNodeLayerWeight")
+_alw.inputs["Blend"].default_value = 0.25
+_aem = _an.nodes.new("ShaderNodeEmission")
+_aem.inputs["Color"].default_value = (0.35, 0.6, 1.0, 1)
+_aem.inputs["Strength"].default_value = 3.0
+_atr = _an.nodes.new("ShaderNodeBsdfTransparent")
+_amx = _an.nodes.new("ShaderNodeMixShader")
+_an.links.new(_alw.outputs["Facing"], _amx.inputs["Fac"])
+_an.links.new(_atr.outputs[0], _amx.inputs[1])
+_an.links.new(_aem.outputs[0], _amx.inputs[2])
+_aout = next(n for n in _an.nodes if n.type == "OUTPUT_MATERIAL")
+_an.links.new(_amx.outputs[0], _aout.inputs["Surface"])
+ATM.surface_render_method = "BLENDED"
+bpy.ops.mesh.primitive_uv_sphere_add(radius=76.5, location=EARTH_C, segments=96, ring_count=48)
+B.obj_finish(bpy.context.object, ATM)
+GROW_BEFORE = B.box((0, 0, 0), (0.34, 0.006, 0.008), TEAL, 0, "height before")
+GROW_AFTER = B.box((0, 0, 0), (0.34, 0.006, 0.008), BRACKET, 0, "height after")
+L_GROW = B.text("+3%", (0, 0, 0), 0.11, BRACKET)
+for o in (GROW_BEFORE, GROW_AFTER, L_GROW):
+    o.hide_render = True
 
 # ------------------------------------------------------------------------------------------------- camera
 CAM_DATA = bpy.data.cameras.new("cam")
@@ -527,6 +689,7 @@ def camera(loc, target, lens, focus=None, fstop=4.0):
     look(CAM, target)
     CAM_DATA.lens = lens
     CAM_DATA.clip_start = 0.005
+    CAM_DATA.clip_end = 300
     CAM_DATA.dof.use_dof = focus is not None
     if focus is not None:
         CAM_DATA.dof.focus_distance = focus
@@ -536,265 +699,474 @@ def camera(loc, target, lens, focus=None, fstop=4.0):
 def cam_path(t, t0, t1, a, b):
     """a, b: (loc, target, lens). Smooth move from a to b."""
     f = ramp(t, t0, t1)
+    return lerp(a[0], b[0], f), lerp(a[1], b[1], f), lerp(a[2], b[2], f)
+
+
+def drift(t, t0, t1, a, b, focus_pt=None, fstop=4.0):
+    """A slow, steady move from a to b (linear, so the picture never stops)."""
+    f = min(max((t - t0) / (t1 - t0), 0), 1)
     loc, tgt, lens = lerp(a[0], b[0], f), lerp(a[1], b[1], f), lerp(a[2], b[2], f)
-    return loc, tgt, lens
+    camera(loc, tgt, lens, focus=(Vector(loc) - Vector(focus_pt)).length if focus_pt else None, fstop=fstop)
 
 
-# ------------------------------------------------------------------------------------------------- the shots
-POST = (MX, POST_FRONT)
+# ------------------------------------------------------------------------------------------------- marks, labels and the close-up framing
 STAND = (MX - 0.12, 2.37)
+ASIDE = (STAND[0] - 0.55, STAND[1] - 0.15)
+HAND_DOWN_R = (-0.21, -0.03, 0.85)
+LBL = 0.011
+for _o in (L_WAKE, L_HOUR, L_MID, L_RUN, L_DAY, L_BED):
+    _o.data.size = LBL
+L_RUN.data.body = "AFTER RUN"
+L_19.data.size = 0.016
+L_STUDY.data.size = 0.009
+L_NOT.data.size = 0.03
+LX = MX - 0.048        # labels end here (right-aligned), on the wall left of the marks
+BRX = MX - 0.038
+TX = MX - 0.038
+ZC = H_MORNING - 0.012
+CLOSE_C = Vector((MX - 0.045, POST_FRONT, ZC))
 
 
-def hide_marks():
-    for o in MARKS + LABELS + [BR]:
+def close(t, t0, t1, dx=0.0, push=0.06):
+    """The doorframe close-up: lines, labels and tape all fit; a slow push so the picture is never still."""
+    a = (CLOSE_C + Vector((dx, -0.52, 0.004)), CLOSE_C + Vector((dx * 0.3, 0, 0)), 55)
+    b = (CLOSE_C + Vector((dx * 0.6, -0.52 + push, 0.0)), CLOSE_C + Vector((dx * 0.2, 0, 0)), 55)
+    drift(t, t0, t1, a, b, focus_pt=CLOSE_C, fstop=8)
+
+
+def tag(o, z, where, alpha, x=None):
+    """A pencil label beside a line: 'above' it, 'below' it, or level with it ('mid')."""
+    base = {"above": z + 0.004, "below": z - 0.016, "mid": z - 0.004}[where]
+    put(o, LX if x is None else x, base, alpha)
+
+
+def crown(h):
+    return h + 0.001
+
+
+def hide_all():
+    for o in MARKS + LABELS + [BR, GUIDE, GROW_BEFORE, GROW_AFTER, L_GROW]:
         o.hide_render = True
     tape(0, 0, 0)
+    xray(0)
+    drops(0, None)
+    duvet(0)
+    MLIGHT.data.energy = MFILL.data.energy = 0
+    SPACE_FAC.default_value = 0
+    SUN.rotation_euler = SUN_ROOM
+    all_room_lights(True)
+    human.morph(you, "blink_left", 0)
+    human.morph(you, "blink_right", 0)
+    emitting(DISC, 1.5)
+    emitting(ORANGE, 2.5)
+    squeeze(0)
+
+
+def bracket(z_top, length, grow):
+    BR.hide_render = grow < 0.02
+    BR.scale.z = max(length * grow, 0.0001)
+    BR.location = (BRX, POST_FRONT - 0.003, z_top - length * grow / 2)
+
+
+def asleep(t, grow_f):
+    stand_at(B.BED_X, 0.40, H_NIGHT + LOSS * grow_f, z=SLEEP_Z, lying=True)
+    pose(None)
+    arms((-0.24, 0.05, 0.95), (0.24, 0.05, 0.95))
+    human.morph(you, "blink_left", 1)
+    human.morph(you, "blink_right", 1)
+
+
+# ------------------------------------------------------------------------------------------------- shots, each placed on the narration
+def s_hook(t, t0, t1):
+    """0: 'Right now, you're shorter than you were this morning.'  Frame 1 is already inside the body."""
+    daylight(1.0)
+    clock(15, 40)
+    stand_at(*STAND, H_MORNING - LOSS * 0.7 - 0.004 * ramp(t, t0, t1))
+    pose("idle_breathe", t + 3)
+    arms(None, None)
+    xray(1.0)
+    pulse = 0.5 + 0.5 * math.sin(t * 7.0)
+    emitting(DISC, 3.0 + 5.0 * pulse)
+    show_mark(M_MORN, crown(H_MORNING), 1.0)
+    c = Vector((STAND[0], STAND[1], 1.42))
+    drift(t, t0, t1, (c + Vector((0.55, -0.95, 0.12)), c + Vector((0, 0, 0.05)), 30),
+          (c + Vector((0.40, -0.72, 0.16)), c + Vector((0, 0, 0.12)), 30))
+
+
+def s_wake_head(t, t0, t1):
+    """1a: 'You lose most of today's height ...'  head beside this morning's line."""
+    daylight(1.0)
+    clock_between(t, t0, SENT[1][1], (6, 30), (7, 30))
+    stand_at(*STAND, H_MORNING - FIRST_HOUR * ramp(t, t0 + 0.3, SENT[1][1]))
+    pose("idle_breathe", t)
+    arms(None, None)
+    show_mark(M_MORN, crown(H_MORNING), 1.0)
+    tag(L_WAKE, H_MORNING, "above", ramp(t, t0 + 0.2, t0 + 0.5))
+    drift(t, t0, t1, ((0.46, 1.58, 1.775), (0.05, 2.42, 1.75), 52), ((0.50, 1.50, 1.775), (0.05, 2.42, 1.74), 50),
+          focus_pt=(MX - 0.05, 2.40, 1.77), fstop=2.8)
+
+
+def s_wake_clock(t, t0, t1):
+    """1b: '... within an hour of waking.'  the clock races while he settles lower."""
+    daylight(1.0)
+    clock_between(t, SENT[1][0], SENT[1][1], (6, 30), (7, 30))
+    stand_at(*STAND, H_MORNING - FIRST_HOUR * ramp(t, SENT[1][0] + 0.3, SENT[1][1]))
+    pose("idle_breathe", t)
+    arms(None, None)
+    show_mark(M_MORN, crown(H_MORNING), 1.0)
+    drift(t, t0, t1, ((0.55, 1.20, 1.86), (-0.02, 2.45, 1.86), 40), ((0.50, 1.32, 1.84), (-0.02, 2.45, 1.84), 42),
+          focus_pt=(MX - 0.2, 2.45, 1.95), fstop=3.5)
+
+
+def s_walk(t, t0, t1):
+    """2: 'Mark your height on the doorframe at sunrise.'"""
+    daylight(1.0)
+    clock(6, 30)
+    start, end = Vector((-1.05, 1.35)), Vector(STAND)
+    tw = t0 + 1.25
+    p = start.lerp(end, (t - t0) / 1.25) if t < tw else end
+    d = end - start
+    walk_heading = math.atan2(d.y, d.x) + math.pi / 2
+    turn = ramp(t, tw - 0.05, tw + 0.4)
+    stand_at(p.x, p.y, H_MORNING, heading=walk_heading * (1 - turn))
+    if t < tw + 0.05:
+        pose("walk", t - t0)
+        arms(None, None)
+    else:
+        pose("idle_breathe", t)
+        up = ramp(t, tw + 0.45, tw + 0.85)
+        arms(Vector(HAND_DOWN_R).lerp(Vector(HAND_ON_HEAD), up) if up > 0 else None, None)
+    show_mark(M_MORN, crown(H_MORNING), ramp(t, tw + 0.9, tw + 1.4))
+    loc, tgt, lens = cam_path(t, t0, t1, ((1.15, -0.85, 1.45), (-0.35, 2.0, 1.05), 26), ((0.85, -0.25, 1.55), (-0.05, 2.25, 1.30), 30))
+    camera(loc, tgt, lens)
+
+
+def s_timelapse(t, t0, t1):
+    """3: 'Then again at bedtime.'  the day passes in a second and a half."""
+    d = 1 - ramp(t, t0 + 0.1, t1 - 0.1)
+    daylight(d)
+    clock_between(t, t0 + 0.1, t1 - 0.1, (6, 30), (22, 30))
+    stand_at(*STAND, H_MORNING - LOSS * ramp(t, t0 + 0.1, t1 - 0.1))
+    pose("idle_breathe", t)
+    arms(None, None)
+    show_mark(M_MORN, crown(H_MORNING), 1.0)
+    drift(t, t0, t1, ((0.85, -0.25, 1.55), (-0.05, 2.25, 1.30), 30), ((0.75, 0.30, 1.60), (0.0, 2.3, 1.40), 32))
+
+
+def s_bedtime(t, t0, t1):
+    """4: 'The night mark sits a little lower.'  mark, step aside, both lines."""
+    daylight(0)
+    clock(22, 30)
+    step = ramp(t, t0 + 1.2, t0 + 2.0)
+    stand_at(STAND[0] - 0.55 * step, STAND[1] - 0.15 * step, H_NIGHT)
+    if t0 + 1.15 < t < t0 + 2.05:
+        pose("walk", t - t0)
+        arms(None, None)
+    else:
+        pose("idle_breathe", t)
+        up = ramp(t, t0, t0 + 0.3) * (1 - ramp(t, t0 + 0.95, t0 + 1.15))
+        arms(Vector(HAND_DOWN_R).lerp(Vector(HAND_ON_HEAD) - Vector((0, 0, LOSS)), up) if up > 0 else None, None)
+    show_mark(M_MORN, crown(H_MORNING), 1.0)
+    show_mark(M_NIGHT, crown(H_NIGHT), ramp(t, t0 + 0.35, t0 + 0.85))
+    tag(L_WAKE, H_MORNING, "above", ramp(t, t0 + 1.8, t0 + 2.1))
+    tag(L_BED, H_NIGHT, "below", ramp(t, t0 + 1.9, t0 + 2.2))
+    loc, tgt, lens = cam_path(t, t0, t1, ((0.75, 0.75, 1.72), (0.05, 2.4, 1.62), 34),
+                              (CLOSE_C + Vector((0.02, -0.75, 0.0)), CLOSE_C, 55))
+    camera(loc, tgt, lens, focus=(Vector(loc) - CLOSE_C).length, fstop=5.6)
+
+
+def marks_night():
+    show_mark(M_MORN, crown(H_MORNING), 1.0)
+    show_mark(M_NIGHT, crown(H_NIGHT), 1.0)
+
+
+def s_study(t, t0, t1):
+    """5a: 'A 1985 study put the gap ...'  the bracket grows between the lines."""
+    daylight(0)
+    clock(22, 30)
+    stand_at(*ASIDE, H_NIGHT)
+    pose("idle_breathe", t)
+    marks_night()
+    bracket(crown(H_MORNING), LOSS, ramp(t, t0 + 0.2, t0 + 1.2))
+    put(L_STUDY, LX, ZC - 0.016, ramp(t, W("1985") - 0.1, W("1985") + 0.15))
+    close(t, t0, t1, dx=0.01)
+
+
+def s_19mm(t, t0, t1):
+    """5b: '... at about 19 millimeters.'  the count lands on 19 as he says it."""
+    daylight(0)
+    clock(22, 30)
+    stand_at(*ASIDE, H_NIGHT)
+    pose("idle_breathe", t)
+    marks_night()
+    bracket(crown(H_MORNING), LOSS, 1.0)
+    n = int(round(19 * ramp(t, t0, W("19") + 0.15)))
+    L_19.data.body = f"{n} mm"
+    put(L_19, LX, ZC - 0.006, 1.0)
+    put(L_STUDY, LX, ZC - 0.020, 1.0)
+    a = (CLOSE_C + Vector((0.02, -0.46, 0.01)), CLOSE_C + Vector((-0.012, 0, 0)), 55)
+    b = (CLOSE_C + Vector((0.01, -0.42, 0.0)), CLOSE_C + Vector((-0.012, 0, 0)), 55)
+    drift(t, t0, t1, a, b, focus_pt=CLOSE_C, fstop=8)
+
+
+def s_tape(t, t0, t1):
+    """6: 'Pinch your fingers that far apart.'  a real tape measure slides in."""
+    daylight(0)
+    clock(22, 30)
+    stand_at(*ASIDE, H_NIGHT)
+    pose("idle_breathe", t)
+    marks_night()
+    slide = ramp(t, t0, t0 + 0.6)
+    tape(TX, crown(H_MORNING) + 0.08 * (1 - slide), slide)
+    L_19.data.body = "19 mm"
+    put(L_19, LX - 0.004, ZC - 0.006, ramp(t, t0 + 0.7, t0 + 0.9))
+    close(t, t0, t1, dx=-0.01, push=0.10)
+
+
+def s_daytakes(t, t0, t1):
+    """7: 'That's what the day takes.'  him, at night, the two lines behind him."""
+    daylight(0)
+    clock(22, 30)
+    stand_at(*ASIDE, H_NIGHT, heading=math.radians(25))
+    pose("idle_breathe", t)
+    arms(None, None)
+    marks_night()
+    drift(t, t0, t1, ((0.40, 0.95, 1.62), (-0.28, 2.35, 1.66), 30), ((0.34, 1.05, 1.64), (-0.26, 2.35, 1.68), 31),
+          focus_pt=(ASIDE[0], ASIDE[1], 1.65), fstop=2.8)
+
+
+def s_firsthour(t, t0, t1):
+    """8: 'And over half of it goes in that first hour.'"""
+    daylight(0.15)
+    clock(22, 30)
+    stand_at(*ASIDE, H_NIGHT)
+    pose("idle_breathe", t)
+    marks_night()
+    g = ramp(t, W("half") - 0.1, W("half") + 0.4)
+    show_mark(M_HOUR, crown(H_MORNING - FIRST_HOUR), g)
+    bracket(crown(H_MORNING), FIRST_HOUR, g)
+    tag(L_WAKE, H_MORNING, "above", 1.0)
+    tag(L_HOUR, H_MORNING - FIRST_HOUR, "mid", ramp(t, W("first") - 0.2, W("first") + 0.1))
+    tag(L_BED, H_NIGHT, "below", 1.0)
+    close(t, t0, t1, dx=0.0)
+
+
+def s_midmorning_room(t, t0, t1):
+    """9a: 'So a check at waking ...'  morning light, 10 AM, hand on head again."""
+    daylight(1.0)
+    clock(10, 0)
+    stand_at(*STAND, H_MIDMORNING)
+    pose("idle_breathe", t)
+    up = ramp(t, t0 + 0.2, t0 + 0.6)
+    arms(Vector(HAND_DOWN_R).lerp(Vector(HAND_ON_HEAD) - Vector((0, 0, 0.014)), up) if up > 0 else None, None)
+    show_mark(M_MORN, crown(H_MORNING), 1.0)
+    drift(t, t0, t1, ((0.85, 0.55, 1.70), (0.0, 2.35, 1.70), 34), ((0.75, 0.70, 1.72), (0.0, 2.35, 1.74), 36))
+
+
+def s_midmorning_marks(t, t0, t1):
+    """9b: '... and one mid-morning won't match.'"""
+    daylight(1.0)
+    clock(10, 0)
+    stand_at(*ASIDE, H_MIDMORNING)
+    pose("idle_breathe", t)
+    show_mark(M_MORN, crown(H_MORNING), 1.0)
+    show_mark(M_MID, crown(H_MIDMORNING), ramp(t, t0, t0 + 0.5))
+    tag(L_WAKE, H_MORNING, "above", 1.0)
+    tag(L_MID, H_MIDMORNING, "below", ramp(t, t0 + 0.3, t0 + 0.6))
+    put(L_NOT, LX - 0.004, H_MORNING - 0.018, ramp(t, W("won't") - 0.15, W("won't") + 0.1))
+    close(t, t0, t1, dx=-0.005)
+
+
+def s_xray(t, t0, t1):
+    """10: 'The reason is the discs between the bones of your spine.'"""
+    daylight(1.0)
+    clock(10, 0)
+    stand_at(-0.30, 1.30, H_MORNING)
+    pose("idle_breathe", t)
+    arms(None, None)
+    xray(ramp(t, t0, t0 + 0.8))
+    pulse = ramp(t, W("discs") - 0.1, W("discs") + 0.3) * (1 - ramp(t, W("bones") - 0.1, W("bones") + 0.3))
+    emitting(DISC, 1.5 + 6.0 * pulse)
+    a = math.radians(lerp(15, 80, (t - t0) / (t1 - t0)))
+    c = Vector((-0.30, 1.30, 1.15))
+    r = lerp(1.45, 1.05, (t - t0) / (t1 - t0))
+    camera(c + Vector((math.sin(a) * r, -math.cos(a) * r, 0.15)), c + Vector((0, 0, 0.05)), 32)
+
+
+def _macro_cam(t, t0, t1, a0, a1, r0, r1, z=0.18):
+    MLIGHT.data.energy, MFILL.data.energy = 220, 60
+    all_room_lights(False)
+    f = (t - t0) / (t1 - t0)
+    a = math.radians(lerp(a0, a1, f))
+    r = lerp(r0, r1, f)
+    camera(MACRO + Vector((math.sin(a) * r, -math.cos(a) * r, z)), MACRO + Vector((0, 0, 0.0)), 45, focus=r, fstop=5.6)
+
+
+def s_sponge(t, t0, t1):
+    """11: 'Picture wet sponges.'"""
+    daylight(1.0)
+    _macro_cam(t, t0, t1, -35, -10, 3.0, 2.5, z=0.45)
+
+
+def s_squeeze(t, t0, t1):
+    """12: 'Standing up squeezes them, and water seeps out.'"""
+    daylight(1.0)
+    f = ramp(t, W("squeezes") - 0.1, W("squeezes") + 1.0)
+    squeeze(f)
+    GUIDE.hide_render = f < 0.05
+    GUIDE.location = MACRO + Vector((0, -0.42, DISC_TOP - MACRO.z))
+    drops(t, "out" if t > W("water") - 0.2 else None)
+    _macro_cam(t, t0, t1, -10, 8, 2.2, 2.0, z=0.10)
+
+
+def s_soak(t, t0, t1):
+    """13: 'Lying down at night, they soak it back up.'"""
+    daylight(0)
+    clock(23, 40)
+    asleep(t, ramp(t, t0 + 0.5, t1))
+    x = ramp(t, t0 + 0.4, t0 + 1.0)
+    xray(x)
+    duvet(1.0 - 0.8 * x)
+    emitting(DISC, 1.5 + 4.0 * ramp(t, t0 + 1.0, t1))
+    drift(t, t0, t1, ((B.BED_X + 0.95, 0.60, 1.85), (B.BED_X, 1.45, 0.62), 28), ((B.BED_X + 0.80, 0.85, 1.75), (B.BED_X, 1.55, 0.62), 30))
+
+
+def s_run_side(t, t0, t1):
+    """14a: 'Volunteers were measured before and after ...'  tracking beside the runner."""
+    daylight(1.0)
+    all_room_lights(False)
+    SUN.rotation_euler = (math.radians(-50), 0, math.radians(140))
+    x = -10.0 + 2.9 * (t - t0)
+    stand_at(x, RUNY, H_MORNING, heading=math.radians(90))
+    pose("run", t)
+    arms(None, None)
+    camera((x - 0.4, RUNY + 3.2, 1.05), (x + 0.3, RUNY, 1.0), 50, focus=3.25, fstop=2.8)
+
+
+def s_run_front(t, t0, t1):
+    """14b: '... a 25 kilometer run.'  low and in front, the 25 KM sign passes."""
+    daylight(1.0)
+    all_room_lights(False)
+    SUN.rotation_euler = (math.radians(-50), 0, math.radians(140))
+    x = 3.0 - 2.9 * (W("kilometer") + 0.6 - t)
+    stand_at(x, RUNY - 0.4, H_MORNING, heading=math.radians(90))
+    pose("run", t)
+    arms(None, None)
+    camera((x + 4.2, RUNY + 0.9, 0.45), (x, RUNY - 0.4, 1.05), 40, focus=4.3, fstop=3.5)
+
+
+def s_run_marks(t, t0, t1):
+    """15: 'Just being up and about mattered more than the run.'"""
+    daylight(0.3)
+    clock(21, 0)
+    stand_at(*ASIDE, H_NIGHT)
+    pose("idle_breathe", t)
+    show_mark(M_MORN, crown(H_MORNING), 1.0)
+    show_mark(M_RUN, crown(H_RUN), ramp(t, t0 + 0.2, t0 + 0.7))
+    show_mark(M_DAY, crown(H_NIGHT), ramp(t, W("mattered") - 0.2, W("mattered") + 0.3))
+    tag(L_WAKE, H_MORNING, "above", 1.0)
+    tag(L_RUN, H_RUN, "mid", ramp(t, t0 + 0.6, t0 + 0.9))
+    tag(L_DAY, H_NIGHT, "below", ramp(t, W("mattered"), W("mattered") + 0.3))
+    emitting(ORANGE, 2.5 + 2.5 * ramp(t, W("mattered"), W("mattered") + 0.4))
+    close(t, t0, t1, dx=0.005)
+
+
+def _space(t):
+    daylight(0)
+    all_room_lights(False)
+    B.MOON_OBJ.hide_render = True
+    SPACE_FAC.default_value = 1.0
+    SUN.data.energy = 4.0
+    SUN.rotation_euler = (math.radians(60), 0, math.radians(-25))
+
+
+def s_space(t, t0, t1):
+    """16: 'Astronauts get it worse: ...'  floating above the Earth."""
+    _space(t)
+    stand_at(SPACE.x, SPACE.y, H_MORNING, heading=math.radians(-20 + 8 * (t - t0)), z=SPACE.z - 0.9)
+    you.rotation_euler.x = math.radians(8 * math.sin(t * 0.6))
+    pose(None)
+    arms((-0.45, -0.05, 1.05), (0.45, -0.05, 1.10))
+    drift(t, t0, t1, (SPACE + Vector((0.4, -3.6, 0.6)), SPACE + Vector((0, 0, 0.0)), 32),
+          (SPACE + Vector((0.2, -3.0, 0.5)), SPACE + Vector((0, 0, 0.05)), 32))
+
+
+def s_space_grow(t, t0, t1):
+    """17: '... with no gravity squeezing their spines, they can grow about 3 percent taller in space.'"""
+    _space(t)
+    g = ramp(t, W("grow") - 0.2, W("percent") + 0.3)
+    h = H_MORNING * (1 + 0.03 * g)
+    stand_at(SPACE.x, SPACE.y, h, heading=math.radians(-20 + 8 * (t - SENT[16][0])), z=SPACE.z - 0.9)
+    pose(None)
+    arms((-0.45, -0.05, 1.05), (0.45, -0.05, 1.10))
+    xray(ramp(t, t0, t0 + 0.8))
+    emitting(DISC, 1.5 + 4.0 * g)
+    top0 = SPACE.z - 0.9 + H_MORNING + 0.005
+    side = SPACE + Vector((0.32, -0.25, 0))
+    GROW_BEFORE.hide_render = t < W("grow") - 0.3
+    GROW_BEFORE.location = (side.x, side.y, top0)
+    GROW_AFTER.hide_render = g < 0.02
+    GROW_AFTER.location = (side.x, side.y - 0.01, SPACE.z - 0.9 + h + 0.005)
+    L_GROW.hide_render = t < W("percent") - 0.3
+    L_GROW.location = (side.x, side.y - 0.02, top0 + 0.11)
+    drift(t, t0, t1, (SPACE + Vector((0.55, -2.4, 0.55)), SPACE + Vector((0.15, 0, 0.25)), 32),
+          (SPACE + Vector((0.45, -1.9, 0.62)), SPACE + Vector((0.15, 0, 0.35)), 32))
+
+
+def s_sleep(t, t0, t1):
+    """18: 'So tonight, while you sleep, you'll quietly grow back.'  then the sun comes up."""
+    d = ramp(t, END - 1.6, END - 0.2)
+    daylight(d)
+    clock_between(t, END - 1.6, END - 0.2, (23, 40), (30, 30))
+    asleep(t, ramp(t, t0 + 0.5, t1 - 1.0))
+    duvet(1.0)
+    loc, tgt, lens = cam_path(t, t0, END, ((B.BED_X + 0.6, 0.9, 1.35), (B.BED_X, 1.9, 0.65), 32),
+                              ((0.6, -0.8, 1.6), (-0.6, 2.4, 1.3), 26))
+    camera(loc, tgt, lens)
+
+
+SHOTS = [
+    (0.0, s_hook),
+    (SENT[1][0] - 0.1, s_wake_head),
+    (W("within") - 0.05, s_wake_clock),
+    (SENT[2][0] - 0.1, s_walk),
+    (SENT[3][0] - 0.05, s_timelapse),
+    (SENT[4][0] - 0.1, s_bedtime),
+    (SENT[5][0] - 0.15, s_study),
+    (W("gap") - 0.05, s_19mm),
+    (SENT[6][0] - 0.1, s_tape),
+    (SENT[7][0] - 0.1, s_daytakes),
+    (SENT[8][0] - 0.1, s_firsthour),
+    (SENT[9][0] - 0.15, s_midmorning_room),
+    (W("one") - 0.05, s_midmorning_marks),
+    (SENT[10][0] - 0.1, s_xray),
+    (SENT[11][0] - 0.05, s_sponge),
+    (SENT[12][0] - 0.05, s_squeeze),
+    (SENT[13][0] - 0.15, s_soak),
+    (SENT[14][0] - 0.1, s_run_side),
+    (W("after") - 0.1, s_run_front),
+    (SENT[15][0] - 0.1, s_run_marks),
+    (SENT[16][0] - 0.15, s_space),
+    (SENT[17][0] - 0.02, s_space_grow),
+    (SENT[18][0] - 0.2, s_sleep),
+]
+SHOTS = [(max(0.0, a), f) for a, f in SHOTS]
+CUTS = [a for a, _ in SHOTS[1:]]
 
 
 def frame(t):
-    hide_marks()
-    xray(0)
-    drops(t, None)
-    MLIGHT.data.energy = MFILL.data.energy = 0
-    SLEEP_DUVET.hide_render = True
-    human.morph(you, "blink_left", 0)
-    human.morph(you, "blink_right", 0)
-    head_mark_z = lambda h: h + 0.001  # noqa: E731  the pencil line sits on the crown
+    hide_all()
+    for i, (t0, fn) in enumerate(SHOTS):
+        t1 = SHOTS[i + 1][0] if i + 1 < len(SHOTS) else END
+        if t < t1 or i == len(SHOTS) - 1:
+            fn(t, t0, t1)
+            return
 
-    # A 0-4.0  hook: just after waking, the head sinks below this morning's mark within the hour
-    if t < 4.0:
-        daylight(1.0)
-        clock_between(t, 1.0, 3.4, (6, 30), (7, 30))
-        h = H_MORNING - FIRST_HOUR * ramp(t, 1.0, 3.4)
-        stand_at(*STAND, h)
-        pose("idle_breathe", t)
-        arms(None, None)
-        show_mark(M_MORN, head_mark_z(H_MORNING), 1.0)
-        loc, tgt, lens = cam_path(t, 0, 4.0, ((0.40, 1.70, 1.775), (0.07, 2.42, 1.755), 60), ((0.50, 1.52, 1.775), (0.05, 2.42, 1.74), 50))
-        camera(loc, tgt, lens, focus=(Vector(loc) - Vector((MX - 0.05, 2.40, 1.77))).length, fstop=2.8)
-        return
 
-    # B 4.0-6.85  "Mark your height on the doorframe at sunrise": walk from the bed, turn, mark
-    if t < 6.85:
-        daylight(1.0)
-        clock(6, 30)
-        start, end = Vector((-1.05, 1.35)), Vector(STAND)
-        f = ramp(t, 4.0, 5.25)
-        p = start.lerp(end, (t - 4.0) / 1.25) if t < 5.25 else end
-        d = end - start
-        walk_heading = math.atan2(d.y, d.x) + math.pi / 2
-        turn = ramp(t, 5.2, 5.65)
-        stand_at(p.x, p.y, H_MORNING, heading=walk_heading * (1 - turn))
-        if t < 5.3:
-            pose("walk", t - 4.0)
-            arms(None, None)
-        else:
-            pose("idle_breathe", t)
-            up = ramp(t, 5.7, 6.1)
-            arms(Vector(HAND_DOWN_R).lerp(Vector(HAND_ON_HEAD), up) if up > 0 else None, None)
-        show_mark(M_MORN, head_mark_z(H_MORNING), ramp(t, 6.15, 6.7))
-        del f
-        loc, tgt, lens = cam_path(t, 4.0, 6.85, ((1.15, -0.85, 1.45), (-0.35, 2.0, 1.05), 26), ((0.95, -0.55, 1.50), (-0.05, 2.25, 1.20), 28))
-        camera(loc, tgt, lens)
-        return
-
-    # C 6.85-8.7  "Then again at bedtime": the day goes by in two seconds; you shrink, the lamp comes on
-    if t < 8.7:
-        d = 1 - ramp(t, 7.0, 8.4)
-        daylight(d)
-        clock_between(t, 7.0, 8.4, (6, 30), (22, 30))
-        stand_at(*STAND, H_MORNING - LOSS * ramp(t, 7.0, 8.4))
-        pose("idle_breathe", t)
-        arms(None, None)
-        show_mark(M_MORN, head_mark_z(H_MORNING), 1.0)
-        loc, tgt, lens = cam_path(t, 6.85, 8.7, ((0.95, -0.55, 1.50), (-0.05, 2.25, 1.20), 28), ((0.80, 0.05, 1.55), (0.0, 2.3, 1.30), 30))
-        camera(loc, tgt, lens)
-        return
-
-    # D 8.7-11.45  "The night mark sits a little lower": mark at bedtime, step aside, both lines show
-    if t < 11.45:
-        daylight(0)
-        clock(22, 30)
-        step = ramp(t, 10.1, 10.9)
-        stand_at(STAND[0] - 0.55 * step, STAND[1] - 0.15 * step, H_NIGHT)
-        if 10.05 < t < 10.95:
-            pose("walk", t - 10.05)
-            arms(None, None)
-        else:
-            pose("idle_breathe", t)
-            up = ramp(t, 8.8, 9.2) * (1 - ramp(t, 9.85, 10.1))
-            arms(Vector(HAND_DOWN_R).lerp(Vector(HAND_ON_HEAD) - Vector((0, 0, LOSS)), up) if up > 0 else None, None)
-        show_mark(M_MORN, head_mark_z(H_MORNING), 1.0)
-        show_mark(M_NIGHT, head_mark_z(H_NIGHT), ramp(t, 9.25, 9.8))
-        put(L_WAKE, LX, H_MORNING - 0.0023, ramp(t, 10.6, 11.0))
-        put(L_BED, LX, H_NIGHT - 0.0023, ramp(t, 10.7, 11.1))
-        loc, tgt, lens = cam_path(t, 8.7, 11.45, ((0.75, 0.75, 1.72), (0.05, 2.4, 1.62), 34), ((MX + 0.20, POST_FRONT - 0.50, 1.772), (MX - 0.03, POST_FRONT, 1.770), 50))
-        camera(loc, tgt, lens, focus=(Vector(loc) - Vector((MX, POST_FRONT, 1.77))).length, fstop=4)
-        return
-
-    zc = (H_MORNING + H_NIGHT) / 2
-    near = (MX - 0.03, POST_FRONT - 0.46, zc + 0.01)
-
-    # E 11.45-16.3  "A 1985 study put the gap at about 19 millimeters"
-    if t < 16.3:
-        daylight(0)
-        clock(22, 30)
-        stand_at(STAND[0] - 0.55, STAND[1] - 0.15, H_NIGHT)
-        pose("idle_breathe", t)
-        arms(None, None)
-        show_mark(M_MORN, head_mark_z(H_MORNING), 1.0)
-        show_mark(M_NIGHT, head_mark_z(H_NIGHT), 1.0)
-        g = ramp(t, 12.0, 13.0)
-        BR.hide_render = g < 0.02
-        BR.scale.z = max(LOSS * g, 0.0001)
-        BR.location = (BRX, POST_FRONT - 0.003, H_MORNING - LOSS * g / 2)
-        n = int(round(19 * ramp(t, 13.0, 14.6)))
-        L_19.data.body = f"{n} mm"
-        put(L_19, LX, zc - 0.0035, ramp(t, 12.9, 13.2))
-        put(L_STUDY, LX, zc - 0.012, ramp(t, 13.4, 13.8))
-        loc, tgt, lens = cam_path(t, 11.45, 16.3, (near, (MX - 0.03, POST_FRONT, zc), 50), ((MX - 0.035, POST_FRONT - 0.36, zc), (MX - 0.035, POST_FRONT, zc), 55))
-        camera(loc, tgt, lens, focus=(Vector(loc) - Vector((MX, POST_FRONT, zc))).length, fstop=4)
-        return
-
-    # F 16.3-20.7  "Pinch your fingers that far apart. That's what the day takes."  a real tape measure
-    if t < 20.7:
-        daylight(0)
-        clock(22, 30)
-        stand_at(STAND[0] - 0.55, STAND[1] - 0.15, H_NIGHT)
-        pose("idle_breathe", t)
-        show_mark(M_MORN, head_mark_z(H_MORNING), 1.0)
-        show_mark(M_NIGHT, head_mark_z(H_NIGHT), 1.0)
-        slide = ramp(t, 16.4, 17.2)
-        tape(TX, head_mark_z(H_MORNING) + 0.08 * (1 - slide), slide)
-        L_19.data.body = "19 mm"
-        put(L_19, LX - 0.012, zc - 0.0035, ramp(t, 17.3, 17.6))
-        emitting(ORANGE, 2.5 + 3.0 * max(0, math.sin((t - 19.0) * 6)) * ramp(t, 19.0, 19.3) * (1 - ramp(t, 20.3, 20.6)))
-        loc, tgt, lens = cam_path(t, 16.3, 20.7, ((MX - 0.035, POST_FRONT - 0.36, zc + 0.003), (MX - 0.035, POST_FRONT, zc), 55), ((MX - 0.04, POST_FRONT - 0.33, zc), (MX - 0.04, POST_FRONT, zc), 55))
-        camera(loc, tgt, lens, focus=(Vector(loc) - Vector((MX - 0.05, POST_FRONT, zc))).length, fstop=5.6)
-        return
-    emitting(ORANGE, 2.5)
-
-    # G 20.7-24.05  "And over half of it goes in that first hour."
-    if t < 24.05:
-        daylight(0.6)
-        clock(7, 30)
-        stand_at(STAND[0] - 0.55, STAND[1] - 0.15, H_NIGHT)
-        pose("idle_breathe", t)
-        show_mark(M_MORN, head_mark_z(H_MORNING), 1.0)
-        show_mark(M_NIGHT, head_mark_z(H_NIGHT), 1.0)
-        show_mark(M_HOUR, head_mark_z(H_MORNING - FIRST_HOUR), ramp(t, 21.0, 21.6))
-        fill = ramp(t, 21.0, 21.6)
-        BR.hide_render = fill < 0.02
-        BR.scale.z = max(FIRST_HOUR * fill, 0.0001)
-        BR.location = (BRX, POST_FRONT - 0.003, H_MORNING - FIRST_HOUR * fill / 2)
-        put(L_WAKE, LX, H_MORNING - 0.0023, 1.0)
-        put(L_HOUR, LX, H_MORNING - FIRST_HOUR - 0.0023, ramp(t, 21.7, 22.1))
-        put(L_BED, LX, H_NIGHT - 0.0023, 1.0)
-        camera((MX - 0.035, POST_FRONT - 0.36, zc), (MX - 0.035, POST_FRONT, zc), 55, focus=0.36, fstop=5.6)
-        return
-
-    # H 24.05-28.4  "So a check at waking and one mid-morning won't match."
-    if t < 28.4:
-        daylight(0.9)
-        clock(10, 0)
-        stand_at(STAND[0] - 0.55, STAND[1] - 0.15, H_NIGHT)
-        pose("idle_breathe", t)
-        show_mark(M_MORN, head_mark_z(H_MORNING), 1.0)
-        show_mark(M_MID, head_mark_z(H_MIDMORNING), ramp(t, 24.4, 25.0))
-        put(L_WAKE, LX, H_MORNING - 0.0023, 1.0)
-        put(L_MID, LX, H_MIDMORNING - 0.0023, ramp(t, 25.0, 25.4))
-        put(L_NOT, LX - 0.045, (H_MORNING + H_MIDMORNING) / 2 - 0.004, ramp(t, 26.0, 26.3))
-        camera((MX - 0.035, POST_FRONT - 0.36, zc), (MX - 0.035, POST_FRONT, zc), 55, focus=0.36, fstop=5.6)
-        return
-
-    # I 28.4-32.5  "The reason is the discs between the bones of your spine."  your body turns to glass
-    if t < 32.5:
-        daylight(1.0)
-        clock(10, 0)
-        stand_at(-0.30, 1.30, H_MORNING)
-        pose("idle_breathe", t)
-        arms(None, None)
-        xray(ramp(t, 28.7, 29.7))
-        pulse = ramp(t, 30.4, 30.8) * (1 - ramp(t, 31.6, 32.2))
-        emitting(DISC, 1.5 + 5.0 * pulse)
-        a = math.radians(lerp(20, 75, ramp(t, 28.4, 32.5)))
-        r = 1.35
-        c = Vector((-0.30, 1.30, 1.15))
-        camera(c + Vector((math.sin(a) * r, -math.cos(a) * r, 0.15)), c, 32)
-        return
-    emitting(DISC, 1.5)
-
-    # J/K 32.5-38.25  "Picture wet sponges. Standing up squeezes them, and water seeps out."  one real disc, close
-    if t < 38.25:
-        daylight(1.0)
-        MLIGHT.data.energy, MFILL.data.energy = 220, 60
-        squeeze = ramp(t, 34.8, 36.2)
-        MAC_TOP.location = MAC_HOME["Vertebra L3"] + Vector((0, 0, -0.0015 * SCALE_MACRO * squeeze))
-        for o in MAC_DISC:
-            o.scale = (1 + 0.03 * squeeze, 1 + 0.03 * squeeze, 1 - 0.10 * squeeze)
-        drops(t, "out" if t > 35.0 else None)
-        a = math.radians(lerp(-30, 25, ramp(t, 32.5, 38.25)))
-        r = lerp(2.6, 2.2, ramp(t, 32.5, 38.25))
-        camera(MACRO + Vector((math.sin(a) * r, -math.cos(a) * r, 0.55)), MACRO + Vector((0, 0, -0.05)), 45,
-               focus=r, fstop=8)
-        return
-
-    # L 38.25-41.4  "Lying down at night, they soak it back up."  asleep, the discs fill and glow
-    if t < 41.4:
-        daylight(0)
-        clock(23, 40)
-        stand_at(B.BED_X, 0.40, H_NIGHT + LOSS * ramp(t, 38.6, 41.2), z=0.60, lying=True)
-        pose(None)
-        arms((-0.24, 0.02, 0.92), (0.24, 0.02, 0.92))
-        human.morph(you, "blink_left", 1)
-        human.morph(you, "blink_right", 1)
-        xray(ramp(t, 38.4, 39.0))
-        SLEEP_DUVET.hide_render = ramp(t, 38.4, 39.0) > 0.3
-        emitting(DISC, 1.5 + 4.0 * ramp(t, 39.0, 40.6))
-        camera((B.BED_X + 0.75, 0.55, 1.95), (B.BED_X, 1.35, 0.62), 28)
-        return
-    emitting(DISC, 1.5)
-
-    # M 41.4-46.55  "Volunteers were measured before and after a 25 kilometer run."
-    if t < 46.55:
-        daylight(1.0)
-        x = -8.0 + 2.9 * (t - 41.4)
-        stand_at(x, RUNY, H_MORNING, heading=math.radians(90))
-        pose("run", t)
-        arms(None, None)
-        camera((x - 1.2, RUNY + 3.6, 1.15), (x + 0.6, RUNY, 1.0), 32)
-        return
-
-    # N 46.55-50.55  "Just being up and about mattered more than the run."
-    if t < 50.55:
-        daylight(0.3)
-        clock(21, 0)
-        stand_at(STAND[0] - 0.55, STAND[1] - 0.15, H_NIGHT)
-        pose("idle_breathe", t)
-        show_mark(M_MORN, head_mark_z(H_MORNING), 1.0)
-        show_mark(M_RUN, head_mark_z(H_RUN), ramp(t, 46.8, 47.3))
-        show_mark(M_DAY, head_mark_z(H_NIGHT), ramp(t, 47.9, 48.4))
-        put(L_WAKE, LX, H_MORNING - 0.0023, 1.0)
-        put(L_RUN, LX, H_RUN - 0.0023, ramp(t, 47.2, 47.6))
-        put(L_DAY, LX, H_NIGHT - 0.0023, ramp(t, 48.3, 48.7))
-        emitting(ORANGE, 2.5 + 2.5 * ramp(t, 48.6, 49.0))
-        camera((MX - 0.035, POST_FRONT - 0.36, zc), (MX - 0.035, POST_FRONT, zc), 55, focus=0.36, fstop=5.6)
-        return
-    emitting(ORANGE, 2.5)
-
-    # O 50.55-57  "So tonight, while you sleep, you'll quietly grow back."  then the sun comes up: the loop
-    d = ramp(t, 55.2, 56.9)
-    daylight(d)
-    clock_between(t, 55.2, 56.9, (23, 40), (30, 30))
-    stand_at(B.BED_X, 0.40, H_NIGHT + LOSS * ramp(t, 50.8, 55.0), z=0.60, lying=True)
-    pose(None)
-    arms((-0.24, 0.02, 0.92), (0.24, 0.02, 0.92))
-    human.morph(you, "blink_left", 1)
-    human.morph(you, "blink_right", 1)
-    SLEEP_DUVET.hide_render = False
-    loc, tgt, lens = cam_path(t, 50.55, 57.0, ((B.BED_X + 0.6, 0.9, 1.35), (B.BED_X, 1.9, 0.65), 32), ((0.6, -0.8, 1.6), (-0.6, 2.4, 1.3), 26))
-    camera(loc, tgt, lens)
-
+if "--cues" in args:   # print shot start times for the sound mix, then stop
+    print(json.dumps({"cuts": [round(c, 3) for c in CUTS],
+                      "shots": [(round(a, 3), f.__name__) for a, f in SHOTS]}))
+    sys.exit(0)
 
 # ------------------------------------------------------------------------------------------------- render settings and loop
 S.render.engine = "CYCLES"

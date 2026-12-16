@@ -1,0 +1,797 @@
+[
+ {
+  "word": "Right",
+  "start": 0.0,
+  "end": 0.16
+ },
+ {
+  "word": "now,",
+  "start": 0.24,
+  "end": 0.8
+ },
+ {
+  "word": "you're",
+  "start": 0.82,
+  "end": 1.12
+ },
+ {
+  "word": "shorter",
+  "start": 1.16,
+  "end": 1.44
+ },
+ {
+  "word": "than",
+  "start": 1.472,
+  "end": 1.6
+ },
+ {
+  "word": "you",
+  "start": 1.64,
+  "end": 1.76
+ },
+ {
+  "word": "were",
+  "start": 1.792,
+  "end": 1.92
+ },
+ {
+  "word": "this",
+  "start": 1.952,
+  "end": 2.08
+ },
+ {
+  "word": "morning.",
+  "start": 2.14,
+  "end": 2.64
+ },
+ {
+  "word": "You",
+  "start": 2.84,
+  "end": 3.44
+ },
+ {
+  "word": "lose",
+  "start": 3.52,
+  "end": 3.84
+ },
+ {
+  "word": "most",
+  "start": 3.904,
+  "end": 4.16
+ },
+ {
+  "word": "of",
+  "start": 4.187,
+  "end": 4.24
+ },
+ {
+  "word": "today's",
+  "start": 4.293,
+  "end": 4.72
+ },
+ {
+  "word": "height",
+  "start": 4.766,
+  "end": 5.04
+ },
+ {
+  "word": "within",
+  "start": 5.086,
+  "end": 5.36
+ },
+ {
+  "word": "an",
+  "start": 5.413,
+  "end": 5.52
+ },
+ {
+  "word": "hour",
+  "start": 5.616,
+  "end": 6.0
+ },
+ {
+  "word": "of",
+  "start": 6.053,
+  "end": 6.16
+ },
+ {
+  "word": "waking.",
+  "start": 6.229,
+  "end": 7.12
+ },
+ {
+  "word": "Mark",
+  "start": 7.216,
+  "end": 7.6
+ },
+ {
+  "word": "your",
+  "start": 7.632,
+  "end": 7.76
+ },
+ {
+  "word": "height",
+  "start": 7.817,
+  "end": 8.16
+ },
+ {
+  "word": "on",
+  "start": 8.187,
+  "end": 8.24
+ },
+ {
+  "word": "the",
+  "start": 8.26,
+  "end": 8.32
+ },
+ {
+  "word": "doorframe",
+  "start": 8.416,
+  "end": 9.04
+ },
+ {
+  "word": "at",
+  "start": 9.067,
+  "end": 9.12
+ },
+ {
+  "word": "sunrise.",
+  "start": 9.22,
+  "end": 10.12
+ },
+ {
+  "word": "Then",
+  "start": 10.16,
+  "end": 10.32
+ },
+ {
+  "word": "again",
+  "start": 10.4,
+  "end": 10.8
+ },
+ {
+  "word": "at",
+  "start": 10.853,
+  "end": 10.96
+ },
+ {
+  "word": "bedtime.",
+  "start": 11.04,
+  "end": 11.68
+ },
+ {
+  "word": "The",
+  "start": 11.82,
+  "end": 12.24
+ },
+ {
+  "word": "night",
+  "start": 12.293,
+  "end": 12.56
+ },
+ {
+  "word": "mark",
+  "start": 12.64,
+  "end": 12.96
+ },
+ {
+  "word": "sits",
+  "start": 13.04,
+  "end": 13.36
+ },
+ {
+  "word": "a",
+  "start": 13.44,
+  "end": 13.52
+ },
+ {
+  "word": "little",
+  "start": 13.566,
+  "end": 13.84
+ },
+ {
+  "word": "lower.",
+  "start": 13.92,
+  "end": 14.4
+ },
+ {
+  "word": "A",
+  "start": 14.76,
+  "end": 15.12
+ },
+ {
+  "word": "1985",
+  "start": 15.48,
+  "end": 16.0
+ },
+ {
+  "word": "study",
+  "start": 16.08,
+  "end": 16.48
+ },
+ {
+  "word": "put",
+  "start": 16.52,
+  "end": 16.64
+ },
+ {
+  "word": "the",
+  "start": 16.66,
+  "end": 16.72
+ },
+ {
+  "word": "gap",
+  "start": 16.82,
+  "end": 17.12
+ },
+ {
+  "word": "at",
+  "start": 17.173,
+  "end": 17.28
+ },
+ {
+  "word": "about",
+  "start": 17.333,
+  "end": 17.6
+ },
+ {
+  "word": "19",
+  "start": 17.76,
+  "end": 18.4
+ },
+ {
+  "word": "millimeters.",
+  "start": 18.448,
+  "end": 19.28
+ },
+ {
+  "word": "Pinch",
+  "start": 19.42,
+  "end": 19.92
+ },
+ {
+  "word": "your",
+  "start": 19.952,
+  "end": 20.08
+ },
+ {
+  "word": "fingers",
+  "start": 20.15,
+  "end": 20.64
+ },
+ {
+  "word": "that",
+  "start": 20.688,
+  "end": 20.88
+ },
+ {
+  "word": "far",
+  "start": 20.96,
+  "end": 21.2
+ },
+ {
+  "word": "apart.",
+  "start": 21.28,
+  "end": 21.84
+ },
+ {
+  "word": "That's",
+  "start": 21.984,
+  "end": 22.64
+ },
+ {
+  "word": "what",
+  "start": 22.672,
+  "end": 22.8
+ },
+ {
+  "word": "the",
+  "start": 22.82,
+  "end": 22.88
+ },
+ {
+  "word": "day",
+  "start": 22.96,
+  "end": 23.2
+ },
+ {
+  "word": "takes.",
+  "start": 23.293,
+  "end": 23.84
+ },
+ {
+  "word": "And",
+  "start": 23.96,
+  "end": 24.32
+ },
+ {
+  "word": "over",
+  "start": 24.384,
+  "end": 24.64
+ },
+ {
+  "word": "half",
+  "start": 24.704,
+  "end": 24.96
+ },
+ {
+  "word": "of",
+  "start": 24.987,
+  "end": 25.04
+ },
+ {
+  "word": "it",
+  "start": 25.093,
+  "end": 25.2
+ },
+ {
+  "word": "goes",
+  "start": 25.296,
+  "end": 25.68
+ },
+ {
+  "word": "in",
+  "start": 25.733,
+  "end": 25.84
+ },
+ {
+  "word": "that",
+  "start": 25.872,
+  "end": 26.0
+ },
+ {
+  "word": "first",
+  "start": 26.067,
+  "end": 26.4
+ },
+ {
+  "word": "hour.",
+  "start": 26.48,
+  "end": 26.88
+ },
+ {
+  "word": "So",
+  "start": 27.12,
+  "end": 27.6
+ },
+ {
+  "word": "a",
+  "start": 27.72,
+  "end": 27.84
+ },
+ {
+  "word": "check",
+  "start": 27.893,
+  "end": 28.16
+ },
+ {
+  "word": "at",
+  "start": 28.187,
+  "end": 28.24
+ },
+ {
+  "word": "waking",
+  "start": 28.331,
+  "end": 28.88
+ },
+ {
+  "word": "and",
+  "start": 28.94,
+  "end": 29.12
+ },
+ {
+  "word": "one",
+  "start": 29.2,
+  "end": 29.44
+ },
+ {
+  "word": "mid-morning",
+  "start": 29.54,
+  "end": 30.32
+ },
+ {
+  "word": "won't",
+  "start": 30.4,
+  "end": 30.8
+ },
+ {
+  "word": "match.",
+  "start": 30.88,
+  "end": 31.36
+ },
+ {
+  "word": "The",
+  "start": 31.5,
+  "end": 31.92
+ },
+ {
+  "word": "reason",
+  "start": 32.0,
+  "end": 32.48
+ },
+ {
+  "word": "is",
+  "start": 32.56,
+  "end": 32.72
+ },
+ {
+  "word": "the",
+  "start": 32.76,
+  "end": 32.88
+ },
+ {
+  "word": "discs",
+  "start": 32.973,
+  "end": 33.44
+ },
+ {
+  "word": "between",
+  "start": 33.49,
+  "end": 33.84
+ },
+ {
+  "word": "the",
+  "start": 33.86,
+  "end": 33.92
+ },
+ {
+  "word": "bones",
+  "start": 34.013,
+  "end": 34.48
+ },
+ {
+  "word": "of",
+  "start": 34.533,
+  "end": 34.64
+ },
+ {
+  "word": "your",
+  "start": 34.672,
+  "end": 34.8
+ },
+ {
+  "word": "spine.",
+  "start": 34.893,
+  "end": 35.44
+ },
+ {
+  "word": "Picture",
+  "start": 35.55,
+  "end": 36.32
+ },
+ {
+  "word": "wet",
+  "start": 36.42,
+  "end": 36.72
+ },
+ {
+  "word": "sponges.",
+  "start": 36.84,
+  "end": 38.0
+ },
+ {
+  "word": "Standing",
+  "start": 38.053,
+  "end": 38.48
+ },
+ {
+  "word": "up",
+  "start": 38.587,
+  "end": 38.8
+ },
+ {
+  "word": "squeezes",
+  "start": 38.869,
+  "end": 39.44
+ },
+ {
+  "word": "them,",
+  "start": 39.488,
+  "end": 39.84
+ },
+ {
+  "word": "and",
+  "start": 39.9,
+  "end": 40.08
+ },
+ {
+  "word": "water",
+  "start": 40.16,
+  "end": 40.56
+ },
+ {
+  "word": "seeps",
+  "start": 40.64,
+  "end": 41.04
+ },
+ {
+  "word": "out.",
+  "start": 41.12,
+  "end": 41.44
+ },
+ {
+  "word": "Lying",
+  "start": 41.68,
+  "end": 42.24
+ },
+ {
+  "word": "down",
+  "start": 42.304,
+  "end": 42.56
+ },
+ {
+  "word": "at",
+  "start": 42.613,
+  "end": 42.72
+ },
+ {
+  "word": "night,",
+  "start": 42.787,
+  "end": 43.36
+ },
+ {
+  "word": "they",
+  "start": 43.424,
+  "end": 43.68
+ },
+ {
+  "word": "soak",
+  "start": 43.744,
+  "end": 44.0
+ },
+ {
+  "word": "it",
+  "start": 44.027,
+  "end": 44.08
+ },
+ {
+  "word": "back",
+  "start": 44.16,
+  "end": 44.48
+ },
+ {
+  "word": "up.",
+  "start": 44.56,
+  "end": 44.88
+ },
+ {
+  "word": "Volunteers",
+  "start": 44.989,
+  "end": 46.08
+ },
+ {
+  "word": "were",
+  "start": 46.128,
+  "end": 46.32
+ },
+ {
+  "word": "measured",
+  "start": 46.364,
+  "end": 46.72
+ },
+ {
+  "word": "before",
+  "start": 46.789,
+  "end": 47.2
+ },
+ {
+  "word": "and",
+  "start": 47.28,
+  "end": 47.52
+ },
+ {
+  "word": "after",
+  "start": 47.6,
+  "end": 48.0
+ },
+ {
+  "word": "a",
+  "start": 48.08,
+  "end": 48.16
+ },
+ {
+  "word": "25",
+  "start": 48.161,
+  "end": 48.88
+ },
+ {
+  "word": "kilometer",
+  "start": 48.94,
+  "end": 49.44
+ },
+ {
+  "word": "run.",
+  "start": 49.54,
+  "end": 50.32
+ },
+ {
+  "word": "Just",
+  "start": 50.416,
+  "end": 50.8
+ },
+ {
+  "word": "being",
+  "start": 50.853,
+  "end": 51.12
+ },
+ {
+  "word": "up",
+  "start": 51.253,
+  "end": 51.52
+ },
+ {
+  "word": "and",
+  "start": 51.56,
+  "end": 51.68
+ },
+ {
+  "word": "about",
+  "start": 51.787,
+  "end": 52.32
+ },
+ {
+  "word": "mattered",
+  "start": 52.373,
+  "end": 52.8
+ },
+ {
+  "word": "more",
+  "start": 52.864,
+  "end": 53.12
+ },
+ {
+  "word": "than",
+  "start": 53.168,
+  "end": 53.36
+ },
+ {
+  "word": "the",
+  "start": 53.38,
+  "end": 53.44
+ },
+ {
+  "word": "run.",
+  "start": 53.54,
+  "end": 53.92
+ },
+ {
+  "word": "Astronauts",
+  "start": 54.112,
+  "end": 55.28
+ },
+ {
+  "word": "get",
+  "start": 55.32,
+  "end": 55.44
+ },
+ {
+  "word": "it",
+  "start": 55.467,
+  "end": 55.52
+ },
+ {
+  "word": "worse:",
+  "start": 55.613,
+  "end": 56.4
+ },
+ {
+  "word": "with",
+  "start": 56.432,
+  "end": 56.56
+ },
+ {
+  "word": "no",
+  "start": 56.667,
+  "end": 56.88
+ },
+ {
+  "word": "gravity",
+  "start": 56.95,
+  "end": 57.44
+ },
+ {
+  "word": "squeezing",
+  "start": 57.488,
+  "end": 57.92
+ },
+ {
+  "word": "their",
+  "start": 57.96,
+  "end": 58.16
+ },
+ {
+  "word": "spines,",
+  "start": 58.213,
+  "end": 59.04
+ },
+ {
+  "word": "they",
+  "start": 59.072,
+  "end": 59.2
+ },
+ {
+  "word": "can",
+  "start": 59.26,
+  "end": 59.44
+ },
+ {
+  "word": "grow",
+  "start": 59.504,
+  "end": 59.76
+ },
+ {
+  "word": "about",
+  "start": 59.813,
+  "end": 60.08
+ },
+ {
+  "word": "3",
+  "start": 60.24,
+  "end": 60.56
+ },
+ {
+  "word": "percent",
+  "start": 60.62,
+  "end": 61.04
+ },
+ {
+  "word": "taller",
+  "start": 61.109,
+  "end": 61.52
+ },
+ {
+  "word": "in",
+  "start": 61.573,
+  "end": 61.68
+ },
+ {
+  "word": "space.",
+  "start": 61.787,
+  "end": 62.4
+ },
+ {
+  "word": "So",
+  "start": 62.693,
+  "end": 63.28
+ },
+ {
+  "word": "tonight,",
+  "start": 63.35,
+  "end": 64.08
+ },
+ {
+  "word": "while",
+  "start": 64.12,
+  "end": 64.32
+ },
+ {
+  "word": "you",
+  "start": 64.36,
+  "end": 64.48
+ },
+ {
+  "word": "sleep,",
+  "start": 64.56,
+  "end": 65.36
+ },
+ {
+  "word": "you'll",
+  "start": 65.4,
+  "end": 65.6
+ },
+ {
+  "word": "quietly",
+  "start": 65.69,
+  "end": 66.32
+ },
+ {
+  "word": "grow",
+  "start": 66.4,
+  "end": 66.72
+ },
+ {
+  "word": "back.",
+  "start": 66.816,
+  "end": 67.36
+ }
+]

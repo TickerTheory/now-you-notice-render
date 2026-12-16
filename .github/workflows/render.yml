@@ -83,12 +83,13 @@ jobs:
       - name: Check every frame is there
         run: |
           n=$(ls frames/f_*.png | wc -l); echo "frames: $n"
-          test "$n" -gt 0
+          last=$(ls frames/f_*.png | sort | tail -1 | sed 's/[^0-9]//g'); echo "last: $last"
+          test "$n" -gt 0 && test "$n" -eq "$((10#$last))"
       - name: Captions, voice, encode
         run: |
           v=${{ inputs.video }}
-          audio=$(ls audio/${v//_/-}.* | head -1)
-          python3 tools/finish.py frames "$audio" videos/${v}_captions.json "$v.mp4"
+          a=${v//_/-}
+          python3 tools/finish.py frames audio/$a.mp3 audio/$a-words.json videos/${v}_sound.json "$v.mp4"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.video }}-mp4
