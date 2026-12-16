@@ -69,6 +69,8 @@ def person(name="Zach", parts=PARTS, folder=None, shirt=None, pants=None, hair=N
 def morph(arm, name, value):
     """Set one morph (blink_left, look_up, ...) on every mesh that has it."""
     for o in arm.children:
+        if o.type != "MESH":
+            continue
         keys = o.data.shape_keys
         if keys and name in keys.key_blocks:
             keys.key_blocks[name].value = value

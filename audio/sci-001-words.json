@@ -1,0 +1,842 @@
+[
+ {
+  "word": "Right",
+  "start": 0.0,
+  "end": 0.24
+ },
+ {
+  "word": "now,",
+  "start": 0.34,
+  "end": 0.8
+ },
+ {
+  "word": "one",
+  "start": 0.84,
+  "end": 0.96
+ },
+ {
+  "word": "of",
+  "start": 1.013,
+  "end": 1.12
+ },
+ {
+  "word": "your",
+  "start": 1.136,
+  "end": 1.2
+ },
+ {
+  "word": "nostrils",
+  "start": 1.267,
+  "end": 1.76
+ },
+ {
+  "word": "is",
+  "start": 1.813,
+  "end": 1.92
+ },
+ {
+  "word": "probably",
+  "start": 1.964,
+  "end": 2.32
+ },
+ {
+  "word": "doing",
+  "start": 2.387,
+  "end": 2.72
+ },
+ {
+  "word": "less",
+  "start": 2.784,
+  "end": 3.04
+ },
+ {
+  "word": "work.",
+  "start": 3.12,
+  "end": 3.52
+ },
+ {
+  "word": "Press",
+  "start": 3.627,
+  "end": 4.16
+ },
+ {
+  "word": "one",
+  "start": 4.24,
+  "end": 4.48
+ },
+ {
+  "word": "side",
+  "start": 4.544,
+  "end": 4.8
+ },
+ {
+  "word": "shut",
+  "start": 4.88,
+  "end": 5.2
+ },
+ {
+  "word": "and",
+  "start": 5.28,
+  "end": 5.52
+ },
+ {
+  "word": "sniff.",
+  "start": 5.587,
+  "end": 6.0
+ },
+ {
+  "word": "Then",
+  "start": 6.16,
+  "end": 6.8
+ },
+ {
+  "word": "switch.",
+  "start": 6.869,
+  "end": 7.36
+ },
+ {
+  "word": "Good",
+  "start": 7.504,
+  "end": 8.08
+ },
+ {
+  "word": "chance",
+  "start": 8.137,
+  "end": 8.48
+ },
+ {
+  "word": "one",
+  "start": 8.54,
+  "end": 8.72
+ },
+ {
+  "word": "side",
+  "start": 8.784,
+  "end": 9.04
+ },
+ {
+  "word": "feels",
+  "start": 9.12,
+  "end": 9.52
+ },
+ {
+  "word": "more",
+  "start": 9.568,
+  "end": 9.76
+ },
+ {
+  "word": "open.",
+  "start": 9.856,
+  "end": 10.32
+ },
+ {
+  "word": "That's",
+  "start": 10.432,
+  "end": 11.08
+ },
+ {
+  "word": "because",
+  "start": 11.105,
+  "end": 11.28
+ },
+ {
+  "word": "your",
+  "start": 11.312,
+  "end": 11.44
+ },
+ {
+  "word": "nostrils",
+  "start": 11.507,
+  "end": 12.08
+ },
+ {
+  "word": "work",
+  "start": 12.144,
+  "end": 12.4
+ },
+ {
+  "word": "in",
+  "start": 12.507,
+  "end": 12.72
+ },
+ {
+  "word": "shifts.",
+  "start": 12.789,
+  "end": 13.36
+ },
+ {
+  "word": "On",
+  "start": 13.493,
+  "end": 13.76
+ },
+ {
+  "word": "the",
+  "start": 13.78,
+  "end": 13.84
+ },
+ {
+  "word": "side",
+  "start": 13.904,
+  "end": 14.16
+ },
+ {
+  "word": "taking",
+  "start": 14.206,
+  "end": 14.48
+ },
+ {
+  "word": "a",
+  "start": 14.52,
+  "end": 14.56
+ },
+ {
+  "word": "break,",
+  "start": 14.627,
+  "end": 15.12
+ },
+ {
+  "word": "spongy",
+  "start": 15.2,
+  "end": 15.6
+ },
+ {
+  "word": "tissue",
+  "start": 15.669,
+  "end": 16.08
+ },
+ {
+  "word": "fills",
+  "start": 16.147,
+  "end": 16.48
+ },
+ {
+  "word": "with",
+  "start": 16.512,
+  "end": 16.64
+ },
+ {
+  "word": "blood",
+  "start": 16.72,
+  "end": 17.12
+ },
+ {
+  "word": "and",
+  "start": 17.18,
+  "end": 17.36
+ },
+ {
+  "word": "puffs",
+  "start": 17.44,
+  "end": 17.76
+ },
+ {
+  "word": "up,",
+  "start": 17.84,
+  "end": 18.24
+ },
+ {
+  "word": "so",
+  "start": 18.347,
+  "end": 18.56
+ },
+ {
+  "word": "it's",
+  "start": 18.613,
+  "end": 18.88
+ },
+ {
+  "word": "partly",
+  "start": 18.937,
+  "end": 19.28
+ },
+ {
+  "word": "blocked.",
+  "start": 19.33,
+  "end": 19.84
+ },
+ {
+  "word": "The",
+  "start": 19.94,
+  "end": 20.24
+ },
+ {
+  "word": "other",
+  "start": 20.28,
+  "end": 20.48
+ },
+ {
+  "word": "side",
+  "start": 20.56,
+  "end": 20.88
+ },
+ {
+  "word": "shrinks",
+  "start": 20.92,
+  "end": 21.44
+ },
+ {
+  "word": "and",
+  "start": 21.5,
+  "end": 21.68
+ },
+ {
+  "word": "carries",
+  "start": 21.74,
+  "end": 22.16
+ },
+ {
+  "word": "more",
+  "start": 22.224,
+  "end": 22.48
+ },
+ {
+  "word": "air.",
+  "start": 22.58,
+  "end": 23.24
+ },
+ {
+  "word": "Then",
+  "start": 23.312,
+  "end": 23.6
+ },
+ {
+  "word": "they",
+  "start": 23.664,
+  "end": 23.92
+ },
+ {
+  "word": "swap.",
+  "start": 24.0,
+  "end": 24.321
+ },
+ {
+  "word": "Your",
+  "start": 24.48,
+  "end": 25.12
+ },
+ {
+  "word": "turn.",
+  "start": 25.2,
+  "end": 25.6
+ },
+ {
+  "word": "Total",
+  "start": 25.72,
+  "end": 26.32
+ },
+ {
+  "word": "airflow",
+  "start": 26.39,
+  "end": 26.88
+ },
+ {
+  "word": "usually",
+  "start": 26.94,
+  "end": 27.36
+ },
+ {
+  "word": "stays",
+  "start": 27.427,
+  "end": 27.76
+ },
+ {
+  "word": "fairly",
+  "start": 27.817,
+  "end": 28.16
+ },
+ {
+  "word": "steady,",
+  "start": 28.217,
+  "end": 28.8
+ },
+ {
+  "word": "so",
+  "start": 28.88,
+  "end": 29.04
+ },
+ {
+  "word": "you",
+  "start": 29.08,
+  "end": 29.2
+ },
+ {
+  "word": "rarely",
+  "start": 29.269,
+  "end": 29.68
+ },
+ {
+  "word": "notice",
+  "start": 29.737,
+  "end": 30.08
+ },
+ {
+  "word": "the",
+  "start": 30.12,
+  "end": 30.24
+ },
+ {
+  "word": "handoff.",
+  "start": 30.304,
+  "end": 30.88
+ },
+ {
+  "word": "Try",
+  "start": 31.04,
+  "end": 31.52
+ },
+ {
+  "word": "it",
+  "start": 31.547,
+  "end": 31.6
+ },
+ {
+  "word": "again",
+  "start": 31.653,
+  "end": 31.92
+ },
+ {
+  "word": "later",
+  "start": 31.96,
+  "end": 32.16
+ },
+ {
+  "word": "today,",
+  "start": 32.24,
+  "end": 32.8
+ },
+ {
+  "word": "and",
+  "start": 32.84,
+  "end": 32.96
+ },
+ {
+  "word": "the",
+  "start": 32.98,
+  "end": 33.04
+ },
+ {
+  "word": "open",
+  "start": 33.12,
+  "end": 33.44
+ },
+ {
+  "word": "side",
+  "start": 33.536,
+  "end": 33.92
+ },
+ {
+  "word": "may",
+  "start": 34.0,
+  "end": 34.24
+ },
+ {
+  "word": "have",
+  "start": 34.256,
+  "end": 34.32
+ },
+ {
+  "word": "switched.",
+  "start": 34.373,
+  "end": 34.88
+ },
+ {
+  "word": "A",
+  "start": 35.12,
+  "end": 35.36
+ },
+ {
+  "word": "1977",
+  "start": 35.92,
+  "end": 36.72
+ },
+ {
+  "word": "study",
+  "start": 36.787,
+  "end": 37.12
+ },
+ {
+  "word": "found",
+  "start": 37.187,
+  "end": 37.52
+ },
+ {
+  "word": "a",
+  "start": 37.56,
+  "end": 37.6
+ },
+ {
+  "word": "clear",
+  "start": 37.667,
+  "end": 38.0
+ },
+ {
+  "word": "cycle",
+  "start": 38.08,
+  "end": 38.48
+ },
+ {
+  "word": "in",
+  "start": 38.587,
+  "end": 38.8
+ },
+ {
+  "word": "72",
+  "start": 38.96,
+  "end": 39.68
+ },
+ {
+  "word": "percent",
+  "start": 39.74,
+  "end": 40.16
+ },
+ {
+  "word": "of",
+  "start": 40.187,
+  "end": 40.24
+ },
+ {
+  "word": "people.",
+  "start": 40.297,
+  "end": 40.72
+ },
+ {
+  "word": "Doctors",
+  "start": 40.83,
+  "end": 41.6
+ },
+ {
+  "word": "first",
+  "start": 41.64,
+  "end": 41.84
+ },
+ {
+  "word": "described",
+  "start": 41.888,
+  "end": 42.32
+ },
+ {
+  "word": "it",
+  "start": 42.4,
+  "end": 42.56
+ },
+ {
+  "word": "back",
+  "start": 42.608,
+  "end": 42.8
+ },
+ {
+  "word": "in",
+  "start": 42.853,
+  "end": 42.96
+ },
+ {
+  "word": "1895.",
+  "start": 43.04,
+  "end": 44.48
+ },
+ {
+  "word": "Your",
+  "start": 44.56,
+  "end": 44.88
+ },
+ {
+  "word": "brain",
+  "start": 44.96,
+  "end": 45.36
+ },
+ {
+  "word": "is",
+  "start": 45.44,
+  "end": 45.6
+ },
+ {
+  "word": "thought",
+  "start": 45.63,
+  "end": 45.84
+ },
+ {
+  "word": "to",
+  "start": 45.893,
+  "end": 46.0
+ },
+ {
+  "word": "set",
+  "start": 46.08,
+  "end": 46.32
+ },
+ {
+  "word": "the",
+  "start": 46.34,
+  "end": 46.4
+ },
+ {
+  "word": "schedule,",
+  "start": 46.453,
+  "end": 47.04
+ },
+ {
+  "word": "sending",
+  "start": 47.09,
+  "end": 47.44
+ },
+ {
+  "word": "signals",
+  "start": 47.51,
+  "end": 48.0
+ },
+ {
+  "word": "down",
+  "start": 48.064,
+  "end": 48.32
+ },
+ {
+  "word": "your",
+  "start": 48.336,
+  "end": 48.4
+ },
+ {
+  "word": "nerves.",
+  "start": 48.469,
+  "end": 49.04
+ },
+ {
+  "word": "Shifts",
+  "start": 49.16,
+  "end": 49.84
+ },
+ {
+  "word": "change",
+  "start": 49.92,
+  "end": 50.4
+ },
+ {
+  "word": "every",
+  "start": 50.453,
+  "end": 50.72
+ },
+ {
+  "word": "couple",
+  "start": 50.766,
+  "end": 51.04
+ },
+ {
+  "word": "of",
+  "start": 51.067,
+  "end": 51.12
+ },
+ {
+  "word": "hours,",
+  "start": 51.2,
+  "end": 51.84
+ },
+ {
+  "word": "though",
+  "start": 51.886,
+  "end": 52.16
+ },
+ {
+  "word": "it",
+  "start": 52.213,
+  "end": 52.32
+ },
+ {
+  "word": "varies",
+  "start": 52.4,
+  "end": 52.88
+ },
+ {
+  "word": "a",
+  "start": 52.96,
+  "end": 53.04
+ },
+ {
+  "word": "lot.",
+  "start": 53.14,
+  "end": 53.52
+ },
+ {
+  "word": "Asleep,",
+  "start": 53.733,
+  "end": 54.72
+ },
+ {
+  "word": "one",
+  "start": 54.76,
+  "end": 54.88
+ },
+ {
+  "word": "study",
+  "start": 54.947,
+  "end": 55.28
+ },
+ {
+  "word": "found",
+  "start": 55.347,
+  "end": 55.68
+ },
+ {
+  "word": "the",
+  "start": 55.74,
+  "end": 55.92
+ },
+ {
+  "word": "shifts",
+  "start": 55.977,
+  "end": 56.32
+ },
+ {
+  "word": "run",
+  "start": 56.38,
+  "end": 56.56
+ },
+ {
+  "word": "about",
+  "start": 56.627,
+  "end": 56.96
+ },
+ {
+  "word": "twice",
+  "start": 57.04,
+  "end": 57.44
+ },
+ {
+  "word": "as",
+  "start": 57.493,
+  "end": 57.6
+ },
+ {
+  "word": "long.",
+  "start": 57.68,
+  "end": 58.08
+ },
+ {
+  "word": "So",
+  "start": 58.293,
+  "end": 58.72
+ },
+ {
+  "word": "what's",
+  "start": 58.816,
+  "end": 59.28
+ },
+ {
+  "word": "it",
+  "start": 59.307,
+  "end": 59.36
+ },
+ {
+  "word": "all",
+  "start": 59.42,
+  "end": 59.6
+ },
+ {
+  "word": "for?",
+  "start": 59.7,
+  "end": 60.08
+ },
+ {
+  "word": "Nobody",
+  "start": 60.194,
+  "end": 60.88
+ },
+ {
+  "word": "knows",
+  "start": 60.933,
+  "end": 61.2
+ },
+ {
+  "word": "yet.",
+  "start": 61.26,
+  "end": 61.6
+ },
+ {
+  "word": "Rest,",
+  "start": 61.744,
+  "end": 62.4
+ },
+ {
+  "word": "germ",
+  "start": 62.512,
+  "end": 62.96
+ },
+ {
+  "word": "defense,",
+  "start": 63.02,
+  "end": 63.52
+ },
+ {
+  "word": "better",
+  "start": 63.589,
+  "end": 64.0
+ },
+ {
+  "word": "smell:",
+  "start": 64.08,
+  "end": 64.8
+ },
+ {
+  "word": "all",
+  "start": 64.88,
+  "end": 65.12
+ },
+ {
+  "word": "unproven",
+  "start": 65.253,
+  "end": 65.92
+ },
+ {
+  "word": "guesses.",
+  "start": 65.99,
+  "end": 66.56
+ },
+ {
+  "word": "Your",
+  "start": 66.672,
+  "end": 67.12
+ },
+ {
+  "word": "nose",
+  "start": 67.216,
+  "end": 67.6
+ },
+ {
+  "word": "works",
+  "start": 67.693,
+  "end": 68.16
+ },
+ {
+  "word": "in",
+  "start": 68.213,
+  "end": 68.32
+ },
+ {
+  "word": "shifts,",
+  "start": 68.4,
+  "end": 69.08
+ },
+ {
+  "word": "and",
+  "start": 69.13,
+  "end": 69.28
+ },
+ {
+  "word": "nobody",
+  "start": 69.36,
+  "end": 69.84
+ },
+ {
+  "word": "knows",
+  "start": 69.907,
+  "end": 70.24
+ },
+ {
+  "word": "the",
+  "start": 70.28,
+  "end": 70.4
+ },
+ {
+  "word": "job.",
+  "start": 70.5,
+  "end": 70.88
+ }
+]

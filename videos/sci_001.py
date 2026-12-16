@@ -1,0 +1,1351 @@
+"""sci-001 "Your Nostrils Take Turns Breathing", rendered in Blender (style A: clean 3D).
+
+    python videos/sci_001.py -- OUT_DIR [--part P --parts N] [--times 1.0,12.5 ...] [--draft] [--cues]
+
+Every frame is set by code from the time t (seconds), and every shot is placed on the narration's word times.
+The nose is the real anatomy (Z-Anatomy / BodyParts3D, CC BY-SA 4.0) fitted inside the person's head.
+
+Facts on screen follow the script's sources: Hasegawa & Kern 1977 (clear cycle in 72% of people), the cycle
+first described in 1895 (Kayser), shifts of roughly a couple of hours that vary a lot, longer shifts asleep
+(one study), control thought to run through the brain and the nerves to the nose, purpose unproven.
+The resting side is drawn "partly blocked": air still passes, only less of it.
+"""
+import json
+import math
+import os
+import random
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "lib"))
+os.environ.setdefault("NYN_FONT", os.path.join(HERE, "..", "assets", "fonts", "Inter-ExtraBold.otf"))
+
+import bpy  # noqa: E402
+from mathutils import Matrix, Vector  # noqa: E402
+
+import bedroom as B  # noqa: E402  (builds the room)
+import human  # noqa: E402
+
+WORDS = json.load(open(os.path.join(HERE, "..", "audio", "sci-001-words.json")))
+SENT = []
+_cur = []
+for _w in WORDS:
+    _cur.append(_w)
+    if _w["word"][-1] in ".:?!":
+        SENT.append((_cur[0]["start"], _cur[-1]["end"]))
+        _cur = []
+
+
+def W(word, nth=0):
+    """Start time of the nth time this word is spoken."""
+    hits = [w["start"] for w in WORDS if w["word"].lower().strip(",.:?!") == word.lower()]
+    return hits[nth]
+
+
+def WA(word, after):
+    """Start time of this word's first use after a time."""
+    return min(w["start"] for w in WORDS if w["word"].lower().strip(",.:?!") == word.lower() and w["start"] > after)
+
+
+FPS = 24
+END = round(WORDS[-1]["end"] + 0.65, 2)
+FRAMES = int(END * FPS)
+
+args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else ["out"]
+OUT = args[0]
+
+
+def opt(name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+
+
+PART, PARTS = int(opt("--part", 0)), int(opt("--parts", 1))
+TIMES = [float(x) for x in opt("--times", "").split(",") if x]
+DRAFT = "--draft" in args
+S = B.S
+random.seed(7)
+
+
+# ------------------------------------------------------------------------------------------------- helpers
+def smooth(x):
+    x = min(max(x, 0.0), 1.0)
+    return x * x * (3 - 2 * x)
+
+
+def ramp(t, t0, t1):
+    return smooth((t - t0) / (t1 - t0)) if t1 > t0 else float(t >= t0)
+
+
+def lin(t, t0, t1):
+    return min(max((t - t0) / (t1 - t0), 0.0), 1.0) if t1 > t0 else float(t >= t0)
+
+
+def pop(t, t0, d=0.35):
+    """0 -> 1 with a small overshoot, for things that pop in."""
+    x = lin(t, t0, t0 + d)
+    if x <= 0:
+        return 0.0
+    return 1 + 0.18 * math.sin(x * math.pi) * (1 - x) * 2 if x < 1 else 1.0
+
+
+def lerp(a, b, f):
+    if isinstance(a, (tuple, list, Vector)):
+        return Vector(a).lerp(Vector(b), f)
+    return a + (b - a) * f
+
+
+def look(o, target):
+    o.rotation_euler = (Vector(target) - o.location).to_track_quat("-Z", "Y").to_euler()
+
+
+def emitting(m, strength):
+    m.node_tree.nodes["Principled BSDF"].inputs["Emission Strength"].default_value = strength
+
+
+def base_color(m, c):
+    p = m.node_tree.nodes["Principled BSDF"]
+    p.inputs["Base Color"].default_value = (*c, 1)
+    p.inputs["Emission Color"].default_value = (*c, 1)
+
+
+def ghost_mat(name, color, alpha, emit=0.0):
+    m = B.mat(name, color, rough=0.45, emit=emit)
+    p = m.node_tree.nodes["Principled BSDF"]
+    p.inputs["Alpha"].default_value = alpha
+    m.surface_render_method = "BLENDED"
+    return m
+
+
+# ------------------------------------------------------------------------------------------------- the person
+H = 1.780
+you = human.person(name="you", shirt=(0.16, 0.36, 0.78), pants=(0.32, 0.34, 0.42))
+bpy.context.view_layer.update()
+_dg = bpy.context.evaluated_depsgraph_get()
+_body = next(o for o in you.children if o.name.endswith("Body"))
+_ev = _body.evaluated_get(_dg)
+RAW_TOP = max((_ev.matrix_world @ v.co).z for v in _ev.data.vertices)
+K = H / RAW_TOP
+you.scale = (K, K, K)
+you.animation_data_create()
+you.rotation_mode = "XYZ"
+
+ik = {}
+for bone, chain in (("hand_r", 3), ("hand_l", 3)):
+    c = you.pose.bones[bone].constraints.new("IK")
+    tgt = bpy.data.objects.new(f"ik-{bone}", None)
+    pole = bpy.data.objects.new(f"pole-{bone}", None)
+    for o in (tgt, pole):
+        bpy.context.collection.objects.link(o)
+    c.target, c.pole_target, c.chain_count = tgt, pole, chain
+    ik[bone] = (c, tgt, pole)
+
+CLIPS = {n: bpy.data.actions[n] for n in ("walk", "idle_breathe")}
+
+
+def pose(clip=None, clip_t=0.0):
+    ad = you.animation_data
+    if clip:
+        act = CLIPS[clip]
+        if ad.action != act:
+            ad.action = act
+            if act.slots:
+                ad.action_slot = act.slots[0]
+        lo, hi = act.frame_range
+        f = lo + (clip_t * FPS) % (hi - lo)
+        S.frame_set(int(f), subframe=f - int(f))
+    else:
+        ad.action = None
+        for pb in you.pose.bones:
+            pb.location = (0, 0, 0)
+            pb.rotation_quaternion = (1, 0, 0, 0)
+            pb.rotation_euler = (0, 0, 0)
+            pb.scale = (1, 1, 1)
+        S.frame_set(1)
+
+
+def arms(right=None, left=None, pole_r=None, pole_l=None):
+    """right/left: None (follow the clip) or a wrist point in the person's own space (metres, feet at 0, facing -y)."""
+    mw = you.matrix_world
+    side = {"hand_r": (right, -1, pole_r), "hand_l": (left, 1, pole_l)}
+    for bone, (p, sgn, pl) in side.items():
+        c, tgt, pole = ik[bone]
+        c.influence = 0.0 if p is None else 1.0
+        if p is not None:
+            tgt.location = mw @ (Vector(p) / K)
+            pole.location = mw @ (Vector(pl or (sgn * 0.9, 0.3, 1.2)) / K)
+
+
+def stand_at(x, y, heading=0.0, z=0.0, lying=False):
+    you.location = (x, y, z)
+    you.rotation_euler = (math.radians(-90), 0, 0) if lying else (0, 0, heading)
+    you.scale = (K, K, K)
+
+
+# ------------------------------------------------------------------------------------------------- see-through skin
+def _xray_shader(nt, strength=1.4):
+    lw = nt.nodes.new("ShaderNodeLayerWeight")
+    lw.inputs["Blend"].default_value = 0.35
+    rng = nt.nodes.new("ShaderNodeMapRange")
+    rng.inputs["From Min"].default_value, rng.inputs["From Max"].default_value = 0.15, 0.9
+    rng.inputs["To Min"].default_value, rng.inputs["To Max"].default_value = 0.03, 0.75
+    nt.links.new(lw.outputs["Facing"], rng.inputs["Value"])
+    em = nt.nodes.new("ShaderNodeEmission")
+    em.inputs["Color"].default_value = (0.45, 0.85, 1.0, 1)
+    em.inputs["Strength"].default_value = strength
+    tr = nt.nodes.new("ShaderNodeBsdfTransparent")
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    nt.links.new(rng.outputs["Result"], mix.inputs["Fac"])
+    nt.links.new(tr.outputs[0], mix.inputs[1])
+    nt.links.new(em.outputs[0], mix.inputs[2])
+    return mix.outputs[0], em.inputs["Strength"]
+
+
+XRAY_FACTORS, XRAY_GLOW = [], []
+for o in you.children:
+    for m in o.data.materials:
+        if m is None or not m.use_nodes or m.get("xray"):
+            continue
+        m["xray"] = True
+        nt = m.node_tree
+        out = next(n for n in nt.nodes if n.type == "OUTPUT_MATERIAL")
+        src = out.inputs["Surface"].links[0].from_socket
+        mix = nt.nodes.new("ShaderNodeMixShader")
+        nt.links.new(src, mix.inputs[1])
+        xs, glow = _xray_shader(nt)
+        nt.links.new(xs, mix.inputs[2])
+        nt.links.new(mix.outputs[0], out.inputs["Surface"])
+        XRAY_FACTORS.append(mix.inputs["Fac"])
+        XRAY_GLOW.append(glow)
+        m.surface_render_method = "BLENDED"
+
+
+def xray(f, glow=1.4):
+    for s in XRAY_FACTORS:
+        s.default_value = f
+    for g in XRAY_GLOW:
+        g.default_value = glow
+    for o in you.children:
+        if any(k in o.name for k in ("Eye", "Hair", "Teeth", "Tongue")):
+            o.hide_render = f > 0.5
+
+
+# ------------------------------------------------------------------------------------------------- the real nose (Z-Anatomy), fitted into the head
+GHOST_BONE = ghost_mat("ghost bone", (0.93, 0.88, 0.78), 0.12, emit=0.1)
+NASAL_BONE = ghost_mat("nasal bone", (0.95, 0.90, 0.80), 0.30, emit=0.1)
+CARTILAGE = ghost_mat("cartilage", (0.70, 0.85, 1.0), 0.16, emit=0.15)
+LINING = ghost_mat("lining", (1.0, 0.45, 0.50), 0.10, emit=0.3)
+
+
+def _tissue_mat(name):
+    m = B.mat(name, (0.95, 0.42, 0.45), rough=0.35, emit=0.6, sss=0.3)
+    return m
+
+
+TISSUE = {+1: _tissue_mat("tissue left"), -1: _tissue_mat("tissue right")}
+
+with bpy.data.libraries.load(os.path.join(HERE, "..", "assets", "nose.blend")) as (src, dst):
+    dst.objects = list(src.objects)
+NOSE = {}
+for o in dst.objects:
+    if o is None:
+        continue
+    o.name = o.name.replace(".001", "")
+    bpy.context.collection.objects.link(o)
+    o.data.materials.clear()
+    for p in o.data.polygons:
+        p.use_smooth = True
+    NOSE[o.name] = o
+for n, o in NOSE.items():
+    if "cartilage" in n:
+        o.data.materials.append(CARTILAGE)
+    elif n.startswith("Mucosa"):
+        o.data.materials.append(LINING)
+    elif n.startswith(("Nasal bone", "Vomer", "Inferior nasal concha", "Ethmoid")):
+        o.data.materials.append(NASAL_BONE)
+    else:
+        o.data.materials.append(GHOST_BONE)
+NOSE["Mandible"].hide_render = True
+
+# the swelling lining on each lower turbinate (a copy of the bone, scaled about its own centre)
+SWELL = {}
+for sx, side in ((+1, "l"), (-1, "r")):
+    bone = NOSE[f"Inferior nasal concha bone.{side}"]
+    me = bone.data.copy()
+    c = sum((v.co for v in me.vertices), Vector()) / len(me.vertices)
+    me.transform(Matrix.Translation(-c))
+    o = bpy.data.objects.new(f"turbinate lining {side}", me)
+    bpy.context.collection.objects.link(o)
+    o.location = c
+    me.materials.clear()
+    me.materials.append(TISSUE[sx])
+    sub = o.modifiers.new("smooth", "SUBSURF")
+    sub.levels = sub.render_levels = 1
+    SWELL[sx] = o
+    bone.hide_render = True
+
+LAB = Vector((80.0, 0.0, 0.0))
+ROOT = bpy.data.objects.new("nose root", None)
+bpy.context.collection.objects.link(ROOT)
+
+
+def _fit_nose():
+    """Scale and place the atlas skull so its nose sits just inside this person's nose, then ride the head bone."""
+    stand_at(*LAB.xy)
+    pose(None)
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    ev = _body.evaluated_get(dg)
+    vs = [ev.matrix_world @ v.co for v in ev.data.vertices]
+    head = [v for v in vs if v.z > H - 0.32]
+    tip = min((v for v in head if abs(v.x - LAB.x) < 0.012), key=lambda v: v.y)
+    band = [v for v in head if tip.z + 0.03 < v.z < tip.z + 0.05 and v.y < tip.y + 0.12]
+    width = max(v.x for v in band) - min(v.x for v in band)
+    s = tip.z / 1.553          # both bodies are adults of about the same build: scale by nose height
+    fit = Matrix.Translation(tip + Vector((0, 0.0045, 0.002))) @ Matrix.Scale(s, 4) @ Matrix.Translation((0, 0.116, -1.553))
+    ROOT.parent = you
+    ROOT.parent_type = "BONE"
+    ROOT.parent_bone = "head"
+    bpy.context.view_layer.update()
+    ROOT.matrix_world = fit
+    bpy.context.view_layer.update()
+    for o in list(NOSE.values()) + list(SWELL.values()):
+        o.parent = ROOT
+        o.matrix_parent_inverse = Matrix.Identity(4)
+    return s
+
+
+NOSE_S = _fit_nose()
+NOSE_OBJS = list(NOSE.values()) + list(SWELL.values())
+
+
+def nose_world(p):
+    return ROOT.matrix_world @ Vector(p)
+
+
+# ------------------------------------------------------------------------------------------------- airflow: glowing streaks through each passage
+def _path(sx):
+    return [(sx * 0.010, -0.116, 1.544), (sx * 0.009, -0.106, 1.552),
+            (sx * 0.0075, -0.090, 1.566), (sx * 0.0065, -0.072, 1.575), (sx * 0.0062, -0.056, 1.577),
+            (sx * 0.0055, -0.042, 1.574), (sx * 0.004, -0.030, 1.568)]
+
+
+def _dense(pts, n=240):
+    pts = [Vector(p) for p in pts]
+    out = []
+    for i in range(len(pts) - 1):
+        p0, p1, p2, p3 = pts[max(i - 1, 0)], pts[i], pts[i + 1], pts[min(i + 2, len(pts) - 1)]
+        for k in range(n // (len(pts) - 1)):
+            u = k / (n // (len(pts) - 1))
+            out.append(0.5 * ((2 * p1) + (-p0 + p2) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u * u
+                              + (-p0 + 3 * p1 - 3 * p2 + p3) * u * u * u))
+    out.append(pts[-1])
+    acc = [0.0]
+    for a, b in zip(out, out[1:]):
+        acc.append(acc[-1] + (b - a).length)
+    return out, [x / acc[-1] for x in acc]
+
+
+PATHS = {sx: _dense(_path(sx)) for sx in (+1, -1)}
+
+
+def _at(sx, u):
+    pts, acc = PATHS[sx]
+    lo, hi = 0, len(acc) - 1
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if acc[mid] < u:
+            lo = mid
+        else:
+            hi = mid
+    f = (u - acc[lo]) / max(acc[hi] - acc[lo], 1e-9)
+    p = pts[lo].lerp(pts[hi], f)
+    return p, (pts[hi] - pts[lo]).normalized()
+
+
+AIR = {sx: B.mat(f"air {sx}", (0.05, 0.75, 1.0), emit=3.0) for sx in (+1, -1)}
+bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=0.0008)
+_streak = bpy.context.object.data
+bpy.data.objects.remove(bpy.context.object)
+N_AIR = 90
+PARTICLES = {}
+for sx in (+1, -1):
+    me = _streak.copy()
+    me.materials.append(AIR[sx])
+    lst = []
+    for i in range(N_AIR):
+        o = bpy.data.objects.new(f"air {sx} {i}", me)
+        bpy.context.collection.objects.link(o)
+        o.parent = ROOT
+        o.rotation_mode = "QUATERNION"
+        o["phase"] = (i * 0.618034) % 1.0
+        o["jit"] = (random.uniform(-1, 1), random.uniform(-1, 1))
+        o["size"] = random.uniform(0.7, 1.25)
+        lst.append(o)
+    PARTICLES[sx] = lst
+FLOW_CLOCK = {+1: 0.0, -1: 0.0}
+
+
+def airflow(t, flow_l, flow_r, show=True):
+    """flow 0..1 per side (person's left = +x). The resting side keeps a trickle: it is only partly blocked."""
+    for sx, f in ((+1, flow_l), (-1, flow_r)):
+        f = min(max(f, 0.0), 1.0)
+        count = int(round(N_AIR * (0.14 + 0.86 * f)))
+        speed = 0.30 + 0.55 * f
+        emitting(AIR[sx], 1.5 + 3.5 * f)
+        for i, o in enumerate(PARTICLES[sx]):
+            vis = show and i < count
+            o.hide_render = not vis
+            if not vis:
+                continue
+            u = (o["phase"] + t * speed) % 1.0
+            p, d = _at(sx, u)
+            jx, jz = o["jit"]
+            spread = 0.0016 + 0.0012 * f
+            o.location = p + Vector((jx * spread * 0.6, 0, jz * spread))
+            o.rotation_quaternion = d.to_track_quat("Z", "Y")
+            fade = min(u / 0.06, (1 - u) / 0.25, 1.0)
+            sz = o["size"] * (0.55 + 0.45 * f) * max(fade, 0.05)
+            o.scale = (sz, sz, sz * (2.2 + 2.5 * f))
+
+
+def swell(sx, amount, flush=0.0):
+    """amount 0 (shrunk, open passage) .. 1 (filled with blood, puffed up)."""
+    o = SWELL[sx]
+    o.scale = (1.05 + 0.75 * amount, 1.04 + 0.06 * amount, 1.05 + 0.45 * amount)
+    c = Vector((0.98, 0.62, 0.62)).lerp(Vector((0.85, 0.08, 0.14)), amount)
+    base_color(TISSUE[sx], tuple(c))
+    emitting(TISSUE[sx], 0.4 + 0.8 * amount + 3.0 * flush)
+
+
+def nose_state(t, open_left, show_air=True):
+    """open_left 1: left passage open, right resting. 0: the other way round."""
+    swell(+1, 1 - open_left)
+    swell(-1, open_left)
+    airflow(t, open_left, 1 - open_left, show_air)
+
+
+def show_nose(on, cut=None):
+    """cut: +1 or -1 removes that side's outer bones, for a look inside from that side."""
+    for n, o in NOSE.items():
+        if n.startswith(("Mandible", "Inferior nasal concha")):
+            o.hide_render = True
+            continue
+        hide = not on
+        if cut and on:
+            side = ".l" if cut > 0 else ".r"
+            if n.endswith(side) and not n.startswith("Inferior"):
+                hide = True
+            if n.startswith(("Frontal", "Sphenoid")):
+                hide = True
+        o.hide_render = hide
+    for o in SWELL.values():
+        o.hide_render = not on
+    if not on:
+        for lst in PARTICLES.values():
+            for o in lst:
+                o.hide_render = True
+
+
+# ------------------------------------------------------------------------------------------------- floating labels (in the scene, turned to face the camera)
+LBL_W = B.mat("label white", (1.0, 0.97, 0.92), emit=3.0)
+LBL_TEAL = B.mat("label teal", (0.25, 0.95, 0.85), emit=4.0)
+LBL_RED = B.mat("label red", (1.0, 0.32, 0.30), emit=4.0)
+LBL_DIM = B.mat("label dim", (0.6, 0.65, 0.75), emit=1.5)
+
+
+def label(body, m, size=0.01):
+    o = B.text(body, (0, 0, 0), size, m)
+    o.data.extrude = 0.0
+    o.hide_render = True
+    return o
+
+
+TAG_OPEN = label("OPEN", LBL_TEAL)
+TAG_REST = label("RESTING", LBL_RED)
+TAG_BLOCK = label("PARTLY BLOCKED", LBL_RED)
+TAG_BRAIN = label("BRAIN", LBL_W)
+TAG_THEORY = label("LEADING THEORY", LBL_DIM)
+TAGS = [TAG_OPEN, TAG_REST, TAG_BLOCK, TAG_BRAIN, TAG_THEORY]
+
+
+def tag(o, where, alpha, size):
+    """Place a label at a world point, facing the camera; alpha grows it in."""
+    o.hide_render = alpha < 0.05
+    o.location = Vector(where)
+    o.rotation_euler = (CAM.location - o.location).to_track_quat("Z", "Y").to_euler()
+    o.data.size = size * max(alpha, 0.001)
+
+
+# ------------------------------------------------------------------------------------------------- the lab (a dark set for the x-ray head)
+DOME_M = bpy.data.materials.new("lab dome")
+DOME_M.use_nodes = True
+_nt = DOME_M.node_tree
+_nt.nodes.clear()
+_tc = _nt.nodes.new("ShaderNodeTexCoord")
+_sep = _nt.nodes.new("ShaderNodeSeparateXYZ")
+_nt.links.new(_tc.outputs["Generated"], _sep.inputs[0])
+_cr = _nt.nodes.new("ShaderNodeValToRGB")
+_cr.color_ramp.elements[0].position, _cr.color_ramp.elements[0].color = 0.35, (0.004, 0.006, 0.014, 1)
+_cr.color_ramp.elements[1].position, _cr.color_ramp.elements[1].color = 0.62, (0.020, 0.050, 0.085, 1)
+_nt.links.new(_sep.outputs["Z"], _cr.inputs[0])
+_em = _nt.nodes.new("ShaderNodeEmission")
+_nt.links.new(_cr.outputs[0], _em.inputs[0])
+_out = _nt.nodes.new("ShaderNodeOutputMaterial")
+_nt.links.new(_em.outputs[0], _out.inputs[0])
+bpy.ops.mesh.primitive_uv_sphere_add(radius=5, location=LAB + Vector((0, 0, 1.6)), segments=32, ring_count=16)
+DOME = bpy.context.object
+DOME.data.materials.append(DOME_M)
+DOME.visible_shadow = False
+
+
+def lab_light(kind, energy, color, loc, target, size=0.6):
+    ld = bpy.data.lights.new("lab " + kind, kind)
+    ld.energy, ld.color = energy, color
+    if kind == "AREA":
+        ld.size = size
+    o = bpy.data.objects.new("lab " + kind, ld)
+    bpy.context.collection.objects.link(o)
+    o.location = loc
+    look(o, target)
+    o.visible_camera = False
+    return o
+
+
+HEAD_Z = 1.62
+LAB_KEY = lab_light("AREA", 14, (1.0, 0.92, 0.85), LAB + Vector((0.7, -0.9, 2.0)), LAB + Vector((0, -0.08, HEAD_Z)))
+LAB_RIM = lab_light("AREA", 10, (0.5, 0.75, 1.0), LAB + Vector((-0.6, 0.7, 2.0)), LAB + Vector((0, -0.08, HEAD_Z)))
+LAB_FILL = lab_light("AREA", 5, (0.7, 0.8, 1.0), LAB + Vector((-0.8, -0.6, 1.5)), LAB + Vector((0, -0.08, HEAD_Z)))
+
+# brain signal: a glow deep in the head and a nerve path down to the lining
+SIGNAL_M = B.mat("signal", (1.0, 0.85, 0.35), emit=10.0)
+BRAIN_M = B.mat("brain glow", (1.0, 0.75, 0.35), emit=6.0)
+BRAIN_GLOW = B.ball((0, 0, 0), 0.0035, BRAIN_M)
+BRAIN_GLOW.parent = ROOT
+BRAIN_GLOW.location = (0.0, -0.012, 1.612)
+NERVE_PTS = {sx: [(0.0, -0.012, 1.612), (sx * 0.004, -0.025, 1.600), (sx * 0.008, -0.040, 1.588),
+                  (sx * 0.010, -0.052, 1.575), (sx * 0.010, -0.060, 1.566)] for sx in (+1, -1)}
+NERVE_DENSE = {sx: _dense(NERVE_PTS[sx], 120) for sx in (+1, -1)}
+NERVE_M = ghost_mat("nerve", (1.0, 0.85, 0.40), 0.55, emit=1.5)
+NERVES = {}
+for sx in (+1, -1):
+    cu = bpy.data.curves.new(f"nerve {sx}", "CURVE")
+    cu.dimensions = "3D"
+    cu.bevel_depth = 0.0006
+    cu.bevel_resolution = 2
+    sp = cu.splines.new("POLY")
+    pts = NERVE_DENSE[sx][0]
+    sp.points.add(len(pts) - 1)
+    for k, p in enumerate(pts):
+        sp.points[k].co = (*p, 1)
+    o = bpy.data.objects.new(f"nerve {sx}", cu)
+    o.data.materials.append(NERVE_M)
+    bpy.context.collection.objects.link(o)
+    o.parent = ROOT
+    NERVES[sx] = o
+SIGNALS = []
+for k in range(6):
+    o = B.ball((0, 0, 0), 0.0016, SIGNAL_M)
+    o.parent = ROOT
+    SIGNALS.append(o)
+
+
+def nerve_at(sx, u):
+    pts, acc = NERVE_DENSE[sx]
+    i = min(range(len(acc)), key=lambda j: abs(acc[j] - u))
+    return pts[i]
+
+
+# ------------------------------------------------------------------------------------------------- the board (a dark set for charts and numbers)
+BOARD = Vector((160.0, 0.0, 1.0))
+BOARD_BG = bpy.data.materials.new("board backdrop")
+BOARD_BG.use_nodes = True
+_nt = BOARD_BG.node_tree
+_nt.nodes.clear()
+_tc = _nt.nodes.new("ShaderNodeTexCoord")
+_grad = _nt.nodes.new("ShaderNodeTexGradient")
+_grad.gradient_type = "SPHERICAL"
+_map = _nt.nodes.new("ShaderNodeMapping")
+_map.inputs["Location"].default_value = (0.5, 0.0, 0.5)
+_map.inputs["Scale"].default_value = (1.1, 1.0, 1.1)
+_nt.links.new(_tc.outputs["UV"], _map.inputs[0])
+_sub = _nt.nodes.new("ShaderNodeVectorMath")
+_sub.operation = "SUBTRACT"
+_sub.inputs[1].default_value = (0.5, 0.55, 0.0)
+_nt.links.new(_tc.outputs["UV"], _sub.inputs[0])
+_nt.links.new(_sub.outputs[0], _grad.inputs[0])
+_cr = _nt.nodes.new("ShaderNodeValToRGB")
+_cr.color_ramp.elements[0].position, _cr.color_ramp.elements[0].color = 0.0, (0.004, 0.006, 0.013, 1)
+_cr.color_ramp.elements[1].position, _cr.color_ramp.elements[1].color = 0.75, (0.030, 0.060, 0.100, 1)
+_nt.links.new(_grad.outputs["Color"], _cr.inputs[0])
+_em = _nt.nodes.new("ShaderNodeEmission")
+_nt.links.new(_cr.outputs[0], _em.inputs[0])
+_out = _nt.nodes.new("ShaderNodeOutputMaterial")
+_nt.links.new(_em.outputs[0], _out.inputs[0])
+bpy.ops.mesh.primitive_plane_add(size=1, location=BOARD + Vector((0, 0.6, 0)), rotation=(math.radians(90), 0, 0))
+BACKDROP = bpy.context.object
+BACKDROP.scale = (5, 6, 1)
+BACKDROP.data.materials.append(BOARD_BG)
+BOARD_KEY = lab_light("AREA", 60, (1.0, 0.95, 0.9), BOARD + Vector((0.4, -2.0, 1.6)), BOARD, size=2.0)
+
+BOARD_OBJS = []
+
+
+def bobj(o):
+    BOARD_OBJS.append(o)
+    o.hide_render = True
+    return o
+
+
+def btext(body, x, z, size, m, align="CENTER"):
+    o = B.text(body, BOARD + Vector((x, -0.01, z)), size, m, align=align)
+    o.data.extrude = 0.004
+    return bobj(o)
+
+
+TEAL_M = B.mat("teal", (0.20, 0.90, 0.80), rough=0.35, emit=2.5)
+RED_M = B.mat("red", (1.0, 0.33, 0.28), rough=0.35, emit=2.5)
+WHITE_M = B.mat("white", (0.95, 0.95, 0.97), rough=0.35, emit=1.8)
+GRAY_M = B.mat("gray", (0.22, 0.25, 0.32), rough=0.5, emit=0.25)
+GOLD_M = B.mat("gold", (1.0, 0.78, 0.30), rough=0.35, emit=2.5)
+CARD_M = B.mat("card", (0.035, 0.045, 0.07), rough=0.4)
+STAMP_M = B.mat("stamp", (0.95, 0.15, 0.15), rough=0.5, emit=3.0)
+
+
+def _curve(name, pts, m, depth=0.007):
+    cu = bpy.data.curves.new(name, "CURVE")
+    cu.dimensions = "3D"
+    cu.bevel_depth = depth
+    cu.bevel_resolution = 3
+    sp = cu.splines.new("POLY")
+    sp.points.add(len(pts) - 1)
+    for k, p in enumerate(pts):
+        sp.points[k].co = (*p, 1)
+    o = bpy.data.objects.new(name, cu)
+    o.data.materials.append(m)
+    bpy.context.collection.objects.link(o)
+    return bobj(o)
+
+
+# chart: left and right airflow trade places while the total stays flat
+GX0, GX1, GZ0, GZ1 = -0.31, 0.31, 0.12, 0.62
+
+
+def _flow_l(u):
+    return 0.5 + 0.36 * math.sin(2 * math.pi * (u * 1.6 - 0.15))
+
+
+def _gpt(u, v):
+    return BOARD + Vector((GX0 + (GX1 - GX0) * u, -0.02, GZ0 + (GZ1 - GZ0) * v * 0.62))
+
+
+CH_L = _curve("chart left", [_gpt(k / 200, _flow_l(k / 200)) for k in range(201)], TEAL_M)
+CH_R = _curve("chart right", [_gpt(k / 200, 1 - _flow_l(k / 200)) for k in range(201)], RED_M)
+CH_T = _curve("chart total", [_gpt(k / 200, 1.48) for k in range(201)], WHITE_M, 0.009)
+CH_AX = _curve("chart axis", [_gpt(0, -0.05), _gpt(1, -0.05)], GRAY_M, 0.003)
+CH_DOTS = [bobj(B.ball((0, 0, 0), 0.016, m)) for m in (TEAL_M, RED_M, WHITE_M)]
+CH_T_L = btext("TOTAL", GX0, GZ0 + (GZ1 - GZ0) * 0.62 * 1.48 + 0.06, 0.055, WHITE_M, "LEFT")
+CH_L_L = btext("LEFT SIDE", GX0, GZ0 - 0.08, 0.042, TEAL_M, "LEFT")
+CH_R_L = btext("RIGHT SIDE", GX1, GZ0 - 0.08, 0.042, RED_M, "RIGHT")
+CH_STEADY = btext("STAYS STEADY", 0.0, GZ1 + 0.28, 0.060, WHITE_M)
+CH_GRID = [_curve(f"grid {k}", [_gpt(0, v), _gpt(1, v)], GRAY_M, 0.0015) for k, v in enumerate((0.25, 0.5, 0.75, 1.0, 1.25))]
+
+# study: 100 people, 72 light up
+FIG = []
+random.seed(11)
+_order = list(range(100))
+random.shuffle(_order)
+for k in range(100):
+    i, j = k % 10, k // 10
+    x, z = -0.36 + i * 0.08, 0.62 - j * 0.085
+    body = bobj(B.cyl(BOARD + Vector((x, 0, z - 0.012)), 0.018, 0.04, GRAY_M, bevel=0.012, verts=20))
+    headb = bobj(B.ball(BOARD + Vector((x, 0, z + 0.024)), 0.0135, GRAY_M))
+    FIG.append((body, headb))
+FIG_LIT = set(_order[:72])
+ST_NUM = btext("0%", 0.0, 0.92, 0.20, TEAL_M)
+ST_T = btext("1977 STUDY", 0.0, 1.12, 0.075, WHITE_M)
+ST_SUB = btext("HAD A CLEAR CYCLE", 0.0, -0.18, 0.045, WHITE_M)
+
+# 1895: an old journal page
+PAGE_M = B.mat("old paper", (0.86, 0.79, 0.62), rough=0.9)
+INK_M = B.mat("old ink", (0.12, 0.09, 0.07), rough=0.7)
+PAGE = bobj(B.box(BOARD + Vector((0, 0.02, 0.42)), (0.78, 0.01, 1.05), PAGE_M, 0.004, "page"))
+PG_YEAR = btext("1895", 0.0, 0.70, 0.19, INK_M)
+PG_T = btext("THE NASAL CYCLE", 0.0, 0.52, 0.042, INK_M)
+PG_SUB = btext("FIRST DESCRIBED", 0.0, 1.08, 0.05, GOLD_M)
+PG_LINES = []
+for k in range(9):
+    w = 0.60 if k % 4 != 3 else 0.38
+    PG_LINES.append(bobj(B.box(BOARD + Vector((-0.30 + w / 2, 0.0, 0.40 - k * 0.055)), (w, 0.004, 0.012), INK_M, 0, "line")))
+for o in (PG_YEAR, PG_T):
+    o.location.y = BOARD.y + 0.01
+
+# timeline: shifts while awake (about two hours, uneven) and asleep (about twice as long)
+TL_X0, TL_X1 = -0.27, 0.35
+AWAKE = [1.6, 2.4, 1.2, 3.0, 1.8, 2.0]          # hours, alternating sides; sums to 12
+ASLEEP = [4.2, 3.4, 4.4]                         # one study: shifts about twice as long asleep
+TL_BLOCKS = []
+
+
+def _tl_row(blocks, z, hours):
+    out = []
+    x = TL_X0
+    for k, h in enumerate(blocks):
+        w = (TL_X1 - TL_X0) * h / hours
+        zz = z if k % 2 == 0 else z - 0.075
+        m = TEAL_M if k % 2 == 0 else RED_M
+        o = bobj(B.box(BOARD + Vector((x + w / 2, 0, zz)), (w - 0.008, 0.02, 0.062), m, 0.012, "block"))
+        o["x0"], o["w"] = x, w
+        out.append(o)
+        x += w
+    return out
+
+
+TL_A = _tl_row(AWAKE, 0.62, 12.0)
+TL_N = _tl_row(ASLEEP, 0.08, 12.0)
+TL_LBL = [btext("AWAKE", 0.04, 0.80, 0.07, WHITE_M), btext("ASLEEP", 0.04, 0.26, 0.07, WHITE_M)]
+TL_SIDES = [btext("L", -0.30, 0.62, 0.05, TEAL_M, "RIGHT"), btext("R", -0.30, 0.545, 0.05, RED_M, "RIGHT"),
+            btext("L", -0.30, 0.08, 0.05, TEAL_M, "RIGHT"), btext("R", -0.30, 0.005, 0.05, RED_M, "RIGHT")]
+TL_HRS = [btext("ABOUT 2 HOURS, BUT IT VARIES", 0.04, 0.40, 0.042, WHITE_M), btext("ABOUT TWICE AS LONG", 0.04, -0.14, 0.048, GOLD_M)]
+
+
+def timeline(row, grow, alpha=1.0):
+    for k, o in enumerate(row):
+        f = min(max((grow * (TL_X1 - TL_X0) - (o["x0"] - TL_X0)) / o["w"], 0.0), 1.0)
+        o.hide_render = f < 0.02 or alpha < 0.05
+        o.scale.x = max(f, 0.001)
+        o.location.x = BOARD.x + o["x0"] + o["w"] * f / 2
+
+
+# three guesses and a stamp
+CARDS = []
+for k, (word, m) in enumerate((("REST", TEAL_M), ("GERM DEFENSE", GOLD_M), ("BETTER SMELL", RED_M))):
+    z = 0.78 - k * 0.30
+    card = bobj(B.box(BOARD + Vector((0, 0.01, z)), (0.86, 0.02, 0.22), CARD_M, 0.03, "card"))
+    bar = bobj(B.box(BOARD + Vector((-0.40, -0.005, z)), (0.025, 0.02, 0.16), m, 0.008, "card bar"))
+    txt = btext(word, -0.34, z, 0.075, WHITE_M, "LEFT")
+    CARDS.append((card, bar, txt, z))
+STAMP_T = btext("UNPROVEN", 0.0, 0.48, 0.13, STAMP_M)
+STAMP_BOX = []
+for (w, h, dx, dz) in ((0.86, 0.016, 0, 0.11), (0.86, 0.016, 0, -0.11), (0.016, 0.236, -0.42, 0), (0.016, 0.236, 0.42, 0)):
+    STAMP_BOX.append(bobj(B.box(BOARD + Vector((dx, -0.03, 0.48 + dz)), (w, 0.01, h), STAMP_M, 0, "stamp edge")))
+STAMP_ALL = [STAMP_T] + STAMP_BOX
+for o in STAMP_ALL:
+    o["home"] = o.location.copy()
+
+QMARK = label("?", LBL_W, 0.05)
+
+
+def stamp(f, settle):
+    """f: 0 hidden .. 1 slammed down; settle: tiny bounce after."""
+    s = 1.0 + 1.2 * (1 - f) - 0.04 * math.sin(settle * math.pi) * (1 - settle)
+    rot = Matrix.Rotation(math.radians(-10), 4, "Y")
+    c = BOARD + Vector((0, 0, 0.48))
+    for o in STAMP_ALL:
+        o.hide_render = f < 0.02
+        rel = rot @ ((Vector(o["home"]) - c) * s)
+        o.location = c + rel + Vector((0, -0.04 * f, 0))
+        o.rotation_euler = (math.radians(90) if o.type == "FONT" else 0, math.radians(-10), 0)
+        o.scale = (s, s, s) if o.type == "FONT" else (s, 1, s)
+
+
+# ------------------------------------------------------------------------------------------------- the room: a wall clock, light and the bed
+MX = B.POST_X
+WC = B.box((MX - 0.22, B.WY - 0.015, 1.98), (0.24, 0.03, 0.10), B.CLOCK_FACE, 0.006, "wall clock")
+WC_TXT = B.text("6:30", (MX - 0.22, B.WY - 0.032, 1.98), 0.042, B.CLOCK_DIGITS)
+B.CLOCK.data.size = 0.04
+
+
+def clock(h, m):
+    ampm = "AM" if h % 24 < 12 else "PM"
+    hh = h % 12 or 12
+    s = f"{hh}:{m:02d}"
+    WC_TXT.data.body = f"{s} {ampm}"
+    WC_TXT.data.size = 0.045
+    B.CLOCK.data.body = s
+
+
+def clock_between(t, t0, t1, a, b):
+    f = ramp(t, t0, t1)
+    m0, m1 = a[0] * 60 + a[1], b[0] * 60 + b[1]
+    mm = int(m0 + (m1 - m0) * f)
+    clock(mm // 60, mm % 60)
+
+
+def light(kind, energy, color, size=0.5):
+    ld = bpy.data.lights.new(kind, kind)
+    ld.energy, ld.color = energy, color
+    if kind == "AREA":
+        ld.size = size
+    o = bpy.data.objects.new(kind, ld)
+    bpy.context.collection.objects.link(o)
+    o.visible_camera = o.visible_glossy = o.visible_transmission = False
+    return o
+
+
+SUN = light("SUN", 0, (1.0, 0.72, 0.45))
+SUN.rotation_euler = (math.radians(-72), 0, math.radians(195))
+SUN.data.angle = math.radians(2)
+SUN_ROOM = SUN.rotation_euler.copy()
+LAMP = light("POINT", 0, (1.0, 0.62, 0.32), 0.05)
+LAMP.location = (B.NX - 0.08, 2.33, 0.90)
+MOONL = light("AREA", 0, (0.45, 0.55, 1.0), 0.9)
+MOONL.location = ((B.WX0 + B.WX1) / 2, B.WY + 0.4, 1.9)
+look(MOONL, (-0.6, 1.2, 0.6))
+HALL = light("POINT", 60, (1.0, 0.72, 0.42), 0.05)
+HALL.location = (1.35, 3.45, 1.75)
+KEY = light("AREA", 26, (1.0, 0.80, 0.60), 2.0)
+KEY.location = (1.4, -0.7, 2.3)
+look(KEY, (0.0, 2.3, 1.4))
+RIM = light("AREA", 8, (0.6, 0.7, 1.0), 0.6)
+RIM.location = (0.9, 1.8, 2.7)
+look(RIM, (0.0, 2.3, 1.7))
+STREET = light("POINT", 200, (1.0, 0.6, 0.3), 0.1)
+STREET.location = (-2.6, 6.8, 1.0)
+FACE = light("AREA", 0, (1.0, 0.90, 0.80), 0.5)
+WORLD = bpy.data.worlds.new("w")
+S.world = WORLD
+WORLD.use_nodes = True
+BG = WORLD.node_tree.nodes["Background"]
+
+
+def daylight(d):
+    B.SKY_MIX.default_value = d
+    SUN.data.energy = 3.2 * d
+    LAMP.data.energy = 40 * (1 - d)
+    emitting(B.LAMP, 4.0 * (1 - d) + 0.2)
+    MOONL.data.energy = 90 * (1 - d)
+    B.MOON_OBJ.hide_render = d > 0.5
+    emitting(B.LIT_WINDOW, 5.0 * (1 - d) + 0.3)
+    emitting(B.STREETLAMP, 12 * (1 - d) + 0.5)
+    STREET.data.energy = 200 * (1 - d)
+    KEY.data.energy = 26 + 10 * d
+    KEY.data.color = (1.0, 0.80 + 0.1 * d, 0.60 + 0.25 * d)
+    BG.inputs[0].default_value = (0.02 + 0.4 * d, 0.025 + 0.5 * d, 0.05 + 0.75 * d, 1)
+    BG.inputs[1].default_value = 0.15 + 0.6 * d
+
+
+def lab_world():
+    daylight(0)
+    BG.inputs[0].default_value = (0.005, 0.008, 0.015, 1)
+    BG.inputs[1].default_value = 0.3
+
+
+DUVET_M = B.mat("duvet over you", (0.90, 0.40, 0.30), rough=0.85)
+SLEEP_DUVET = B.box((B.BED_X, 1.15, 0.68), (1.06, 1.60, 0.20), DUVET_M, 0.06, "duvet over you")
+SLEEP_Z = 0.62
+STAND = (MX - 0.32, 2.05)
+
+
+def asleep():
+    stand_at(B.BED_X, 0.40, z=SLEEP_Z, lying=True)
+    pose(None)
+    arms((-0.24, 0.05, 0.95), (0.24, 0.05, 0.95))
+    human.morph(you, "blink_left", 1)
+    human.morph(you, "blink_right", 1)
+
+
+# ------------------------------------------------------------------------------------------------- camera
+CAM_DATA = bpy.data.cameras.new("cam")
+CAM = bpy.data.objects.new("cam", CAM_DATA)
+bpy.context.collection.objects.link(CAM)
+S.camera = CAM
+CAM_DATA.sensor_fit = "VERTICAL"
+CAM_DATA.sensor_height = 36
+
+
+def camera(loc, target, lens, focus=None, fstop=4.0):
+    CAM.location = Vector(loc)
+    look(CAM, target)
+    CAM_DATA.lens = lens
+    CAM_DATA.clip_start = 0.005 if loc is not None else 0.005
+    CAM_DATA.clip_end = 300
+    CAM_DATA.dof.use_dof = focus is not None
+    if focus is not None:
+        CAM_DATA.dof.focus_distance = focus
+        CAM_DATA.dof.aperture_fstop = fstop
+
+
+def drift(t, t0, t1, a, b, focus_pt=None, fstop=4.0, ease=False):
+    f = ramp(t, t0, t1) if ease else lin(t, t0, t1)
+    loc, tgt, lens = lerp(a[0], b[0], f), lerp(a[1], b[1], f), lerp(a[2], b[2], f)
+    camera(loc, tgt, lens, focus=(Vector(loc) - Vector(focus_pt)).length if focus_pt else None, fstop=fstop)
+
+
+def orbit(t, t0, t1, center, r, a0, a1, z0, z1, lens, aim_dz=0.0):
+    """Move around a point: angle a (degrees, 0 = straight in front, + = toward the person's left)."""
+    f = lin(t, t0, t1)
+    a = math.radians(lerp(a0, a1, f))
+    c = Vector(center)
+    loc = c + Vector((math.sin(a) * r, -math.cos(a) * r, lerp(z0, z1, f)))
+    camera(loc, c + Vector((0, 0, aim_dz)), lens)
+
+
+def board_cam(t, t0, t1, z=0.45, d0=2.9, d1=2.6, x0=0.0, x1=0.0):
+    f = lin(t, t0, t1)
+    c = BOARD + Vector((lerp(x0, x1, f), 0, z))
+    camera(c + Vector((0, -lerp(d0, d1, f), 0.02)), c, 50)
+
+
+# ------------------------------------------------------------------------------------------------- what each shot sets up
+def hide_all():
+    show_nose(False)
+    for o in TAGS + [QMARK, BRAIN_GLOW] + list(NERVES.values()) + SIGNALS + BOARD_OBJS:
+        o.hide_render = True
+    for o in (LAB_KEY, LAB_RIM, LAB_FILL, BOARD_KEY):
+        o.hide_render = True
+    xray(0)
+    SLEEP_DUVET.hide_render = True
+    SUN.rotation_euler = SUN_ROOM
+    FACE.data.energy = 0
+    arms(None, None)
+    for c, _, _ in ik.values():
+        c.use_rotation = False
+    curl(-1, 0)
+    curl(+1, 0)
+    human.morph(you, "blink_left", 0)
+    human.morph(you, "blink_right", 0)
+
+
+def lab(t, sway=True):
+    """The person at the lab, x-rayed; returns the nose tip and the head centre in world space."""
+    lab_world()
+    for o in (LAB_KEY, LAB_RIM, LAB_FILL):
+        o.hide_render = False
+    stand_at(LAB.x, LAB.y, heading=0.04 * math.sin(t * 0.7) if sway else 0.0)
+    pose("idle_breathe", t)
+    arms(None, None)
+    xray(1.0, 0.75)
+    show_nose(True)
+    bpy.context.view_layer.update()
+    return nose_world((0, -0.116, 1.553)), nose_world((0, -0.060, 1.570))
+
+
+def board(t):
+    lab_world()
+    BOARD_KEY.hide_render = False
+
+
+def head_cam(t, t0, t1, a0, a1, r0, r1, dz0=0.0, dz1=0.0, lens=55, aim=(0, -0.085, 1.560)):
+    f = lin(t, t0, t1)
+    c = nose_world(aim)
+    a = math.radians(lerp(a0, a1, f))
+    r = lerp(r0, r1, f) * NOSE_S
+    loc = c + Vector((math.sin(a) * r, -math.cos(a) * r, lerp(dz0, dz1, f) * NOSE_S))
+    camera(loc, c - Vector((0, 0, 0.012 * NOSE_S)), lens)
+
+
+def nose_tags(open_left, alpha, swapped=False):
+    """OPEN beside the open nostril, RESTING beside the other (on the screen, the person's left is on the right)."""
+    lo, ro = nose_world((0.034, -0.100, 1.536)), nose_world((-0.034, -0.100, 1.536))
+    a_open, a_rest = (lo, ro) if open_left > 0.5 else (ro, lo)
+    tag(TAG_OPEN, a_open, alpha, 0.0068 * NOSE_S)
+    tag(TAG_REST, a_rest, alpha, 0.0068 * NOSE_S)
+
+
+# ------------------------------------------------------------------------------------------------- shots, each placed on the narration
+def s_hook(t, t0, t1):
+    """0: 'Right now, one of your nostrils is probably doing less work.'  Frame 1: inside the open side, air pouring
+    through; the camera swings round to the front and the resting side shows up red and nearly still."""
+    lab(t, sway=False)
+    f = ramp(t, t0 + 0.6, W("doing"))
+    show_nose(True, cut=+1 if f < 0.55 else None)
+    xray(1.0, 0.10 + 0.65 * f)
+    nose_state(t + 1.5, 1.0)
+    nose_tags(1.0, ramp(t, W("doing") - 0.15, W("doing") + 0.2))
+    a0 = lerp(72, 16, f)
+    head_cam(t, t0, t1, a0, a0, lerp(0.24, 0.30, f), lerp(0.24, 0.30, f), lerp(-0.03, 0.01, f), lerp(-0.03, 0.01, f),
+             lens=50, aim=(0.004, -0.075, 1.568))
+
+
+FINGERS = ("middle", "ring", "pinky")
+
+
+def curl(side, amount):
+    """Fold the middle, ring and little fingers and tuck the thumb; the index stays straight to press."""
+    sfx = "_r" if side < 0 else "_l"
+    for f in FINGERS:
+        for k, a in (("01", 70), ("02", 85), ("03", 60)):
+            pb = you.pose.bones[f"{f}_{k}{sfx}"]
+            pb.rotation_mode = "XYZ"
+            pb.rotation_euler = (math.radians(a * amount), 0, 0)
+    for k, a in (("02", 35), ("03", 30)):
+        pb = you.pose.bones[f"thumb_{k}{sfx}"]
+        pb.rotation_mode = "XYZ"
+        pb.rotation_euler = (math.radians(a * amount), 0, 0)
+
+
+def press(side, f):
+    """Bring one hand up so the index fingertip presses that nostril shut (f: 0 hand down .. 1 pressing)."""
+    sfx = "_r" if side < 0 else "_l"
+    c, tgt, pole = ik["hand" + sfx]
+    mw = you.matrix_world
+    bones = you.data.bones
+    wrist0 = mw @ bones["hand" + sfx].head_local
+    tip0 = mw @ bones["index_03" + sfx].tail_local
+    reach = tip0 - wrist0
+    tip = mw @ (Vector((side * 0.020, -0.152, 1.632)) / K)
+    want = mw.to_3x3().normalized() @ Vector((-side * 0.18, 0.05, 1.0)).normalized()
+    rq = reach.normalized().rotation_difference(want)
+    rest_rot = (mw @ bones["hand" + sfx].matrix_local).to_quaternion()
+    down = mw @ (Vector((side * 0.21, -0.03, 0.85)) / K)
+    wrist = down.lerp(tip - rq @ reach, f)
+    c.influence = 1.0
+    c.use_rotation = f > 0.5
+    c.orient_weight = 1.0
+    tgt.location = wrist
+    tgt.rotation_mode = "QUATERNION"
+    tgt.rotation_quaternion = rq @ rest_rot
+    pole.location = mw @ (Vector((side * 0.45, -0.55, 0.95)) / K)
+    curl(side, f)
+    if f > 0.5:          # the solver trades a little reach for the hand's angle: walk the wrist until the tip lands
+        for _ in range(4):
+            bpy.context.view_layer.update()
+            got = mw @ you.pose.bones["index_03" + sfx].tail
+            tgt.location += (tip - got) * f
+
+
+def s_press(t, t0, t1, side):
+    """1/2: 'Press one side shut and sniff.' 'Then switch.'  in the bedroom, morning."""
+    daylight(1.0)
+    clock(7, 10)
+    stand_at(*STAND, heading=math.radians(-8))
+    pose(None)
+    you.location.z = 0.003 * math.sin(t * 1.6)
+    bpy.context.view_layer.update()
+    arms(None, None)
+    press(side, ramp(t, t0 + 0.05, t0 + 0.6))
+    other = -side
+    sfx = "_r" if other < 0 else "_l"
+    c, tgt, pole = ik["hand" + sfx]
+    c.influence, c.use_rotation = 1.0, False
+    tgt.location = you.matrix_world @ (Vector((other * 0.21, -0.03, 0.85)) / K)
+    pole.location = you.matrix_world @ (Vector((other * 0.9, 0.3, 1.2)) / K)
+    curl(other, 0.3)
+    FACE.data.energy = 18
+    FACE.location = Vector((STAND[0] + 0.3, STAND[1] - 1.0, 1.9))
+    look(FACE, (STAND[0], STAND[1], 1.6))
+    c = Vector((STAND[0], STAND[1] - 0.10, 1.55))
+    drift(t, t0, t1, (c + Vector((0.30, -0.95, 0.05)), c + Vector((0, 0, 0.0)), 42),
+          (c + Vector((0.24, -0.80, 0.04)), c + Vector((0, 0, 0.01)), 44), focus_pt=c, fstop=2.8)
+
+
+def s_press_r(t, t0, t1):
+    s_press(t, t0, t1, -1)
+
+
+def s_press_l(t, t0, t1):
+    s_press(t, t0, t1, +1)
+
+
+def s_feel(t, t0, t1):
+    """3: 'Good chance one side feels more open.'  back inside: one side bright, one side dim."""
+    lab(t)
+    nose_state(t, 1.0)
+    nose_tags(1.0, ramp(t, t0 + 0.4, t0 + 0.8))
+    head_cam(t, t0, t1, -20, -10, 0.26, 0.22, 0.02, 0.01, lens=50)
+
+
+def s_shifts(t, t0, t1):
+    """4: 'That's because your nostrils work in shifts.'  a slow arc across the front."""
+    lab(t)
+    nose_state(t, 1.0)
+    nose_tags(1.0, 1.0)
+    head_cam(t, t0, t1, 12, -12, 0.34, 0.32, 0.03, 0.03, lens=50, aim=(0, -0.08, 1.565))
+
+
+def slice_cam(t, t0, t1, depth=-0.068, push=0.004):
+    """Look straight into the face with everything in front of the depth cut away: a cross-section of the nose."""
+    f = lin(t, t0, t1)
+    eye = nose_world((0.0, -0.20 + push * f, 1.566))
+    camera(eye, nose_world((0.0, 0.0, 1.566)), 50)
+    CAM_DATA.clip_start = (nose_world((0, depth, 1.566)) - eye).length
+
+
+def s_swell(t, t0, t1):
+    """5: 'On the side taking a break, spongy tissue fills with blood and puffs up, so it's partly blocked.'
+    a slice through both passages: the resting side's lining swells red, its stream thins."""
+    lab(t, sway=False)
+    xray(1.0, 0.25)
+    f = ramp(t, W("fills") - 0.1, W("puffs") + 0.6)
+    flush = 0.0
+    for beat in (W("blood"), W("blood") + 0.55):
+        flush = max(flush, math.exp(-((t - beat) / 0.16) ** 2))
+    swell(-1, 0.15 + 0.85 * f, flush)
+    swell(+1, 0.0)
+    airflow(t, 1.0, 1.0 - 0.86 * f)
+    tag(TAG_BLOCK, nose_world((-0.006, -0.060, 1.590)), ramp(t, W("partly") - 0.1, W("partly") + 0.25), 0.0032 * NOSE_S)
+    slice_cam(t, t0, t1)
+
+
+def s_other(t, t0, t1):
+    """6: 'The other side shrinks and carries more air.'  look inside the open side."""
+    lab(t, sway=False)
+    show_nose(True, cut=+1)
+    xray(1.0, 0.10)
+    f = ramp(t, t0 + 0.2, W("carries"))
+    swell(+1, 0.35 * (1 - f))
+    swell(-1, 1.0)
+    airflow(t, 0.55 + 0.45 * f, 0.14)
+    head_cam(t, t0, t1, 74, 64, 0.25, 0.22, -0.03, -0.025, lens=50, aim=(0.004, -0.075, 1.568))
+
+
+def s_swap(t, t0, t1):
+    """7/8: 'Then they swap. Your turn.'  the two sides trade places."""
+    lab(t)
+    f = ramp(t, t0 + 0.15, W("turn") + 0.3)
+    nose_state(t, 1.0 - f)
+    nose_tags(1.0 - f, 1.0 - min(1.0, 4 * f * (1 - f)) * 0.95)
+    head_cam(t, t0, t1, 0, 0, 0.30, 0.27, 0.02, 0.02, lens=50)
+
+
+def s_chart(t, t0, t1):
+    """9: 'Total airflow usually stays fairly steady, so you rarely notice the handoff.'"""
+    board(t)
+    g = lin(t, t0 + 0.2, t1 - 0.4)
+    for o in (CH_L, CH_R, CH_T):
+        o.hide_render = g <= 0.005
+        o.data.bevel_factor_end = max(g, 0.005)
+    CH_AX.hide_render = False
+    for o in CH_GRID:
+        o.hide_render = False
+    for o, v in zip(CH_DOTS, (_flow_l(g), 1 - _flow_l(g), 1.48)):
+        o.hide_render = g <= 0.005
+        o.location = _gpt(g, v)
+    for o in (CH_T_L, CH_L_L, CH_R_L):
+        o.hide_render = False
+    CH_STEADY.hide_render = t < W("steady") - 0.1
+    board_cam(t, t0, t1, z=0.40, d0=2.05, d1=1.9)
+
+
+def s_later(t, t0, t1):
+    """10a: 'Try it again later today,'  the clock runs on in the room."""
+    d = 1.0
+    daylight(d)
+    clock_between(t, t0 + 0.2, t1 - 0.2, (7, 10), (13, 40))
+    SUN.rotation_euler = (SUN_ROOM.x + math.radians(30) * ramp(t, t0, t1), SUN_ROOM.y, SUN_ROOM.z + math.radians(40) * ramp(t, t0, t1))
+    stand_at(*STAND, heading=math.radians(-8))
+    pose("idle_breathe", t)
+    c = Vector((STAND[0] + 0.10, STAND[1] + 0.25, 1.83))
+    drift(t, t0, t1, (Vector((STAND[0] + 0.28, STAND[1] - 0.62, 1.70)), c, 34),
+          (Vector((STAND[0] + 0.24, STAND[1] - 0.52, 1.71)), c, 35), focus_pt=(STAND[0], STAND[1], 1.65), fstop=5)
+
+
+def s_switched(t, t0, t1):
+    """10b: '... and the open side may have switched.'  now the right side carries the air."""
+    lab(t)
+    nose_state(t, 0.0)
+    nose_tags(0.0, ramp(t, W("switched") - 0.2, W("switched") + 0.2))
+    head_cam(t, t0, t1, -16, -24, 0.27, 0.24, 0.01, 0.01, lens=50)
+
+
+def s_study(t, t0, t1):
+    """11: 'A 1977 study found a clear cycle in 72 percent of people.'"""
+    board(t)
+    f = lin(t, W("clear") - 0.1, W("people") + 0.2)
+    n = int(round(72 * smooth(f)))
+    lit = set(_order[:n])
+    for k, (bd, hd) in enumerate(FIG):
+        a = pop(t, t0 + 0.02 * (k % 10) + 0.015 * (k // 10), 0.3)
+        for o in (bd, hd):
+            o.hide_render = a < 0.05
+            o.scale = (a, a, a)
+            o.data.materials[0] = TEAL_M if k in lit else GRAY_M
+    ST_NUM.data.body = f"{n}%"
+    for o in (ST_NUM, ST_T):
+        o.hide_render = False
+    ST_SUB.hide_render = t < W("people") - 0.2
+    board_cam(t, t0, t1, z=0.47, d0=3.05, d1=2.85)
+
+
+def s_1895(t, t0, t1):
+    """12: 'Doctors first described it back in 1895.'"""
+    board(t)
+    for o in [PAGE, PG_YEAR, PG_T] + PG_LINES:
+        o.hide_render = False
+    PG_SUB.hide_render = t < W("first") - 0.05
+    f = lin(t, t0, t1)
+    c = BOARD + Vector((0, 0, 0.55))
+    camera(c + Vector((0.18 - 0.22 * f, -2.25 + 0.25 * f, 0.10 - 0.05 * f)), c, 50)
+
+
+def s_brain(t, t0, t1):
+    """13: 'Your brain is thought to set the schedule, sending signals down your nerves.'"""
+    lab(t, sway=False)
+    xray(1.0, 0.7)
+    nose_state(t, 0.0)
+    BRAIN_GLOW.hide_render = False
+    emitting(BRAIN_M, 5.0 + 6.0 * (0.5 + 0.5 * math.sin(t * 5)))
+    g = ramp(t, W("signals") - 0.3, W("nerves") + 0.2)
+    for sx, o in NERVES.items():
+        o.hide_render = g < 0.02
+        o.data.bevel_factor_end = max(g, 0.01)
+    t_sig = W("signals") - 0.1
+    for k, o in enumerate(SIGNALS):
+        sx = +1 if k % 2 == 0 else -1
+        u = (t - t_sig - 0.22 * (k // 2)) / 0.7
+        o.hide_render = not (0 <= u <= 1)
+        if 0 <= u <= 1:
+            o.location = nerve_at(sx, u)
+    tag(TAG_BRAIN, nose_world((0.0, -0.012, 1.640)), ramp(t, W("brain") - 0.05, W("brain") + 0.3), 0.010 * NOSE_S)
+    tag(TAG_THEORY, nose_world((0.0, -0.012, 1.629)), ramp(t, W("thought") - 0.05, W("thought") + 0.3), 0.0062 * NOSE_S)
+    head_cam(t, t0, t1, 52, 40, 0.40, 0.34, 0.03, 0.02, lens=50, aim=(0, -0.045, 1.590))
+
+
+def s_couple(t, t0, t1):
+    """14: 'Shifts change every couple of hours, though it varies a lot.'"""
+    board(t)
+    timeline(TL_A, lin(t, t0 + 0.1, W("varies") + 0.3))
+    for o in TL_LBL[:1] + TL_SIDES[:2]:
+        o.hide_render = False
+    TL_HRS[0].hide_render = t < W("couple") - 0.05
+    board_cam(t, t0, t1, z=0.55, d0=1.95, d1=1.85)
+
+
+def s_bed(t, t0, t1):
+    """15a: 'Asleep, ...'  night, in bed."""
+    daylight(0)
+    clock(1, 20)
+    asleep()
+    SLEEP_DUVET.hide_render = False
+    head = Vector((B.BED_X, 2.02, 0.70))
+    drift(t, t0, t1, (head + Vector((0.50, -0.38, 0.62)), head, 36), (head + Vector((0.42, -0.30, 0.56)), head, 38),
+          focus_pt=head, fstop=2.8)
+
+
+def s_asleep(t, t0, t1):
+    """15b: '... one study found the shifts run about twice as long.'"""
+    board(t)
+    timeline(TL_A, 1.0)
+    timeline(TL_N, lin(t, t0 + 0.1, W("twice") + 0.6))
+    for o in TL_LBL + TL_SIDES + TL_HRS[:1]:
+        o.hide_render = False
+    TL_HRS[1].hide_render = t < W("twice") - 0.05
+    board_cam(t, t0, t1, z=0.33, d0=2.25, d1=2.12)
+
+
+def s_why(t, t0, t1):
+    """16/17: 'So what's it all for? Nobody knows yet.'  a slow turn round the head."""
+    lab(t)
+    nose_state(t, 0.5 + 0.5 * math.cos((t - t0) * 0.9))
+    QMARK.hide_render = False
+    a = ramp(t, W("knows") - 0.2, W("knows") + 0.3)
+    tag(QMARK, nose_world((0.035, -0.125, 1.640)), 0.45 + 0.55 * a, 0.06 * NOSE_S)
+    head_cam(t, t0, t1, -40, 10, 0.42, 0.36, 0.06, 0.04, lens=50, aim=(0, -0.08, 1.585))
+
+
+def s_guesses(t, t0, t1):
+    """18/19: 'Rest, germ defense, better smell: all unproven guesses.'"""
+    board(t)
+    for (card, bar, txt, z), w in zip(CARDS, ("rest", "germ", "better")):
+        a = pop(t, W(w) - 0.08)
+        for o in (card, bar, txt):
+            o.hide_render = a < 0.05
+            o.scale = (a, a, a)
+    sf = ramp(t, W("unproven") - 0.12, W("unproven") + 0.02)
+    stamp(sf, lin(t, W("unproven") + 0.02, W("unproven") + 0.35))
+    shake = 0.01 * math.exp(-((t - W("unproven") - 0.03) / 0.08) ** 2) * math.sin(t * 90)
+    board_cam(t, t0, t1, z=0.48 + shake, d0=2.7, d1=2.55)
+
+
+def s_end(t, t0, t1):
+    """20: 'Your nose works in shifts, and nobody knows the job.'  the sides keep trading, the camera pulls back."""
+    lab(t)
+    nose_state(t, 0.5 + 0.5 * math.cos((t - t0) * 1.1))
+    head_cam(t, t0, END, 6, -6, 0.26, 0.46, 0.01, 0.05, lens=50, aim=(0, -0.07, 1.575))
+
+
+SHOTS = [
+    (0.0, s_hook),
+    (SENT[1][0] - 0.08, s_press_r),
+    (SENT[2][0] - 0.08, s_press_l),
+    (SENT[3][0] - 0.08, s_feel),
+    (SENT[4][0] - 0.08, s_shifts),
+    (SENT[5][0] - 0.08, s_swell),
+    (SENT[6][0] - 0.08, s_other),
+    (SENT[7][0] - 0.08, s_swap),
+    (SENT[9][0] - 0.08, s_chart),
+    (SENT[10][0] - 0.08, s_later),
+    (WA("and", SENT[10][0]) - 0.08, s_switched),
+    (SENT[11][0] - 0.08, s_study),
+    (SENT[12][0] - 0.08, s_1895),
+    (SENT[13][0] - 0.08, s_brain),
+    (SENT[14][0] - 0.08, s_couple),
+    (SENT[15][0] - 0.08, s_bed),
+    (WA("one", SENT[15][0]) - 0.06, s_asleep),
+    (SENT[16][0] - 0.08, s_why),
+    (SENT[18][0] - 0.08, s_guesses),
+    (SENT[20][0] - 0.08, s_end),
+]
+SHOTS = [(max(0.0, a), f) for a, f in SHOTS]
+CUTS = [a for a, _ in SHOTS[1:]]
+
+
+def frame(t):
+    hide_all()
+    for i, (t0, fn) in enumerate(SHOTS):
+        t1 = SHOTS[i + 1][0] if i + 1 < len(SHOTS) else END
+        if t < t1 or i == len(SHOTS) - 1:
+            fn(t, t0, t1)
+            for o in TAGS + [QMARK]:          # labels turn to the camera this shot has just placed
+                if not o.hide_render:
+                    o.rotation_euler = (CAM.location - o.location).to_track_quat("Z", "Y").to_euler()
+            return
+
+
+if "--cues" in args:
+    print(json.dumps({"cuts": [round(c, 3) for c in CUTS],
+                      "shots": [(round(a, 3), f.__name__) for a, f in SHOTS],
+                      "words": {w: round(W(w), 3) for w in ("sniff", "switch", "blood", "puffs", "partly", "swap", "turn",
+                                                             "steady", "switched", "72", "1895", "signals", "nerves",
+                                                             "twice", "rest", "germ", "better", "unproven")}}))
+    sys.exit(0)
+
+# ------------------------------------------------------------------------------------------------- render settings and loop
+S.render.engine = "CYCLES"
+S.cycles.device = "CPU"
+S.cycles.samples = 8 if DRAFT else int(os.environ.get("SAMPLES", 28))
+S.cycles.use_denoising = True
+S.cycles.max_bounces = 6
+S.cycles.transparent_max_bounces = 32
+S.render.resolution_x, S.render.resolution_y = 720, 1280
+S.render.resolution_percentage = 50 if DRAFT else 100
+S.view_settings.view_transform = "AgX"
+S.view_settings.look = "AgX - Medium High Contrast"
+S.render.image_settings.file_format = "PNG"
+S.render.film_transparent = False
+try:
+    tree = bpy.data.node_groups.new("finish", "CompositorNodeTree")
+    S.compositing_node_group = tree
+    rl = tree.nodes.new("CompositorNodeRLayers")
+    gl = tree.nodes.new("CompositorNodeGlare")
+    out = tree.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+    go = tree.nodes.new("NodeGroupOutput")
+    for k, v in (("Type", "Bloom"), ("Quality", "High")):
+        if k in gl.inputs:
+            gl.inputs[k].default_value = v
+    if "Threshold" in gl.inputs:
+        gl.inputs["Threshold"].default_value = 1.0
+    if "Strength" in gl.inputs:
+        gl.inputs["Strength"].default_value = 0.6
+    if "Size" in gl.inputs:
+        gl.inputs["Size"].default_value = 0.5
+    tree.links.new(rl.outputs["Image"], gl.inputs["Image"])
+    tree.links.new(gl.outputs["Image"], go.inputs[0])
+    S.render.use_compositing = True
+except Exception as e:      # an older Blender: render without the glow
+    print("no glow:", e, flush=True)
+os.makedirs(OUT, exist_ok=True)
+
+if TIMES:
+    todo = [(f"t{t:05.2f}", t) for t in TIMES]
+else:
+    todo = [(f"f_{i + 1:04d}", i / FPS) for i in range(FRAMES) if i % PARTS == PART]
+for name, t in todo:
+    path = os.path.join(OUT, name + ".png")
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        continue
+    frame(t)
+    bpy.context.view_layer.update()
+    S.render.filepath = path
+    bpy.ops.render.render(write_still=True)
+    print("rendered", name, f"t={t:.2f}", flush=True)
