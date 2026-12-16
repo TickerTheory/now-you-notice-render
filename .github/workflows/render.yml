@@ -1,0 +1,108 @@
+name: render
+
+# Renders one video in Blender, split across many free runners, then adds captions and the voice.
+# Start it from the Actions tab (Run workflow) or with the API. The finished mp4 is kept as a run
+# artifact and also pushed to the "out" branch.
+on:
+  workflow_dispatch:
+    inputs:
+      video:
+        description: "Video id, e.g. sci_002"
+        required: true
+        default: sci_002
+      parts:
+        description: "How many runners to split the frames over (max 20)"
+        required: true
+        default: "20"
+      samples:
+        description: "Cycles samples per frame"
+        required: true
+        default: "28"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: render-${{ inputs.video }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      parts: ${{ steps.p.outputs.parts }}
+    steps:
+      - id: p
+        run: |
+          n=${{ inputs.parts }}
+          echo "parts=$(python3 -c "import json;print(json.dumps(list(range($n))))")" >> "$GITHUB_OUTPUT"
+
+  frames:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJson(needs.plan.outputs.parts) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install Blender (bpy) and system libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 libsm6 libegl1
+          pip install -q -r requirements.txt
+      - name: Render this runner's frames
+        env:
+          SAMPLES: ${{ inputs.samples }}
+        run: python videos/${{ inputs.video }}.py -- frames --part ${{ matrix.part }} --parts ${{ inputs.parts }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frames-${{ matrix.part }}
+          path: frames/*.png
+          retention-days: 3
+          compression-level: 0
+
+  finish:
+    needs: frames
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: frames-*
+          path: frames
+          merge-multiple: true
+      - name: Check every frame is there
+        run: |
+          n=$(ls frames/f_*.png | wc -l); echo "frames: $n"
+          test "$n" -gt 0
+      - name: Captions, voice, encode
+        run: |
+          v=${{ inputs.video }}
+          audio=$(ls audio/${v//_/-}.* | head -1)
+          python3 tools/finish.py frames "$audio" videos/${v}_captions.json "$v.mp4"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.video }}-mp4
+          path: ${{ inputs.video }}.mp4
+      - name: Push the mp4 to the out branch
+        run: |
+          v=${{ inputs.video }}
+          git config user.name "render bot"
+          git config user.email "render-bot@users.noreply.github.com"
+          mv "$v.mp4" /tmp/
+          git fetch -q origin out || true
+          if git rev-parse -q --verify FETCH_HEAD >/dev/null; then git checkout -q -B out FETCH_HEAD; else git checkout -q --orphan out && git rm -rqf .; fi
+          rm -rf frames
+          mkdir -p videos && cp /tmp/$v.mp4 videos/
+          git add videos/$v.mp4
+          git commit -qm "Render $v (run ${{ github.run_id }})"
+          git push -q origin out
