@@ -1129,12 +1129,12 @@ def head_cam(t, t0, t1, a0, a1, r0, r1, dz0=0.0, dz1=0.0, lens=55, aim=(0, -0.08
     camera(loc, c - Vector((0, 0, 0.012 * NOSE_S)), lens, focus=(loc - c).length, fstop=11)
 
 
-def nose_tags(open_left, alpha, swapped=False):
+def nose_tags(open_left, alpha, swapped=False, spread=0.040, k=1.5):
     """OPEN beside the open nostril, RESTING beside the other (on the screen, the person's left is on the right)."""
-    lo, ro = nose_world((0.040, -0.100, 1.532)), nose_world((-0.040, -0.100, 1.532))   # beside the nostrils, inside the frame
+    lo, ro = nose_world((spread, -0.100, 1.532)), nose_world((-spread, -0.100, 1.532))   # beside the nostrils, inside the frame
     a_open, a_rest = (lo, ro) if open_left > 0.5 else (ro, lo)
-    tag(TAG_OPEN, a_open, alpha, 0.0068 * NOSE_S, k=1.5)      # readable on a phone
-    tag(TAG_REST, a_rest, alpha, 0.0068 * NOSE_S, k=1.5)
+    tag(TAG_OPEN, a_open, alpha, 0.0068 * NOSE_S, k=k)      # readable on a phone
+    tag(TAG_REST, a_rest, alpha, 0.0068 * NOSE_S, k=k)
 
 
 # ------------------------------------------------------------------------------------------------- shots, each placed on the narration
@@ -1146,7 +1146,7 @@ def s_hook(t, t0, t1):
     show_nose(True, cut=+1 if f < 0.55 else None)
     xray(1.0, 0.10 + 0.65 * f)
     nose_state(t + 1.5, 1.0)
-    nose_tags(1.0, ramp(t, W("doing") - 0.15, W("doing") + 0.2))
+    nose_tags(1.0, ramp(t, W("doing") - 0.15, W("doing") + 0.2), spread=0.028, k=1.3)   # the angled hook view: keep both inside
     a0 = lerp(72, 16, f)
     head_cam(t, t0, t1, a0, a0, lerp(0.24, 0.30, f), lerp(0.24, 0.30, f), lerp(-0.03, 0.01, f), lerp(-0.03, 0.01, f),
              lens=50, aim=(0.004, -0.075, 1.568))
