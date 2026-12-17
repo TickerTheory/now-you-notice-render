@@ -619,10 +619,12 @@ TAG_THEORY = label("LEADING THEORY", LBL_DIM)
 TAGS = [TAG_OPEN, TAG_REST, TAG_BLOCK, TAG_BRAIN, TAG_THEORY]
 
 
-def tag(o, where, alpha, size):
-    """Place a label at a world point, facing the camera; alpha grows it in."""
+def tag(o, where, alpha, size, k=1.0):
+    """Place a label at a world point, facing the camera; alpha grows it in; k scales it (1 = the old small size)."""
     o.hide_render = alpha < 0.05
     o.location = Vector(where)
+    g = k * (0.85 + 0.15 * min(alpha, 1.0))
+    o.scale = (g, g, g)
     o.rotation_euler = (CAM.location - o.location).to_track_quat("Z", "Y").to_euler()
     o.data.size = size * max(alpha, 0.001)
 
@@ -875,10 +877,11 @@ for k, (word, m) in enumerate((("REST", TEAL_M), ("GERM DEFENSE", GOLD_M), ("BET
     bar = bobj(B.box(BOARD + Vector((-0.40, -0.005, z)), (0.025, 0.02, 0.16), m, 0.008, "card bar"))
     txt = btext(word, -0.34, z, 0.075, WHITE_M, "LEFT")
     CARDS.append((card, bar, txt, z))
-STAMP_T = btext("UNPROVEN", 0.0, 0.48, 0.13, STAMP_M)
+STAMP_Z = 1.10                      # above the three cards: it never covers a guess
+STAMP_T = btext("UNPROVEN", 0.0, STAMP_Z, 0.13, STAMP_M)
 STAMP_BOX = []
 for (w, h, dx, dz) in ((0.86, 0.016, 0, 0.11), (0.86, 0.016, 0, -0.11), (0.016, 0.236, -0.42, 0), (0.016, 0.236, 0.42, 0)):
-    STAMP_BOX.append(bobj(B.box(BOARD + Vector((dx, -0.03, 0.48 + dz)), (w, 0.01, h), STAMP_M, 0, "stamp edge")))
+    STAMP_BOX.append(bobj(B.box(BOARD + Vector((dx, -0.03, STAMP_Z + dz)), (w, 0.01, h), STAMP_M, 0, "stamp edge")))
 STAMP_ALL = [STAMP_T] + STAMP_BOX
 for o in STAMP_ALL:
     o["home"] = o.location.copy()
@@ -890,7 +893,7 @@ def stamp(f, settle):
     """f: 0 hidden .. 1 slammed down; settle: tiny bounce after."""
     s = 1.0 + 1.2 * (1 - f) - 0.04 * math.sin(settle * math.pi) * (1 - settle)
     rot = Matrix.Rotation(math.radians(-10), 4, "Y")
-    c = BOARD + Vector((0, 0, 0.48))
+    c = BOARD + Vector((0, 0, STAMP_Z))
     for o in STAMP_ALL:
         o.hide_render = f < 0.02
         rel = rot @ ((Vector(o["home"]) - c) * s)
@@ -1128,10 +1131,10 @@ def head_cam(t, t0, t1, a0, a1, r0, r1, dz0=0.0, dz1=0.0, lens=55, aim=(0, -0.08
 
 def nose_tags(open_left, alpha, swapped=False):
     """OPEN beside the open nostril, RESTING beside the other (on the screen, the person's left is on the right)."""
-    lo, ro = nose_world((0.034, -0.100, 1.536)), nose_world((-0.034, -0.100, 1.536))
+    lo, ro = nose_world((0.040, -0.100, 1.532)), nose_world((-0.040, -0.100, 1.532))   # beside the nostrils, inside the frame
     a_open, a_rest = (lo, ro) if open_left > 0.5 else (ro, lo)
-    tag(TAG_OPEN, a_open, alpha, 0.0068 * NOSE_S)
-    tag(TAG_REST, a_rest, alpha, 0.0068 * NOSE_S)
+    tag(TAG_OPEN, a_open, alpha, 0.0068 * NOSE_S, k=1.5)      # readable on a phone
+    tag(TAG_REST, a_rest, alpha, 0.0068 * NOSE_S, k=1.5)
 
 
 # ------------------------------------------------------------------------------------------------- shots, each placed on the narration
@@ -1196,7 +1199,7 @@ def press(side, f):
             tgt.location += (tip - got) * smooth(f)
 
 
-def s_press(t, t0, t1, side):
+def s_press(t, t0, t1, side, press_at=None):
     """1/2: 'Press one side shut and sniff.' 'Then switch.'  in the bedroom, morning."""
     daylight(1.0)
     alive(t)
@@ -1206,7 +1209,8 @@ def s_press(t, t0, t1, side):
     you.location.z = 0.003 * math.sin(t * 1.6)
     bpy.context.view_layer.update()
     arms(None, None)
-    press(side, ramp(t, t0 + 0.05, t0 + 0.6))
+    pa = t0 + 0.05 if press_at is None else press_at
+    press(side, ramp(t, pa, pa + 0.55))
     other = -side
     sfx = "_r" if other < 0 else "_l"
     c, tgt, pole = ik["hand" + sfx]
@@ -1266,7 +1270,7 @@ def s_swell(t, t0, t1):
     swell(-1, 0.15 + 0.85 * f, flush)
     swell(+1, 0.0)
     airflow(t, 1.0, 1.0 - 0.86 * f)
-    tag(TAG_BLOCK, nose_world((-0.006, -0.060, 1.590)), ramp(t, W("partly") - 0.1, W("partly") + 0.25), 0.0032 * NOSE_S)
+    tag(TAG_BLOCK, nose_world((-0.006, -0.060, 1.590)), ramp(t, W("partly") - 0.1, W("partly") + 0.25), 0.0032 * NOSE_S, k=1.5)
     slice_cam(t, t0, t1)
 
 
@@ -1311,17 +1315,13 @@ def s_chart(t, t0, t1):
 
 
 def s_later(t, t0, t1):
-    """10a: 'Try it again later today,'  the clock runs on in the room."""
-    d = 1.0
-    daylight(d)
-    clock_between(t, t0 + 0.2, t1 - 0.2, (7, 10), (13, 40))
+    """10a: 'Try it again later today,'  the same view of his face as the test, the clock runs on to the afternoon,
+    the light swings round, and his finger comes back up to try again."""
+    s_press(t, t0, t1, +1, press_at=t1 - 0.75)
+    loc, tgt = CAM.location.copy(), Vector((STAND[0] + 0.10, STAND[1] - 0.10, 1.60))   # pan a little right: keep the clock whole
+    camera(loc + Vector((0.08, 0, 0.02)), tgt, CAM.data.lens, focus=(loc - tgt).length, fstop=2.8)
+    clock_between(t, t0 + 0.1, t1 - 0.6, (7, 10), (13, 40))
     SUN.rotation_euler = (SUN_ROOM.x + math.radians(30) * ramp(t, t0, t1), SUN_ROOM.y, SUN_ROOM.z + math.radians(40) * ramp(t, t0, t1))
-    stand_at(*STAND, heading=math.radians(-8))
-    pose("idle_breathe", t)
-    alive(t)
-    c = Vector((STAND[0] + 0.10, STAND[1] + 0.25, 1.83))
-    drift(t, t0, t1, (Vector((STAND[0] + 0.28, STAND[1] - 0.62, 1.70)), c, 34),
-          (Vector((STAND[0] + 0.24, STAND[1] - 0.52, 1.71)), c, 35), focus_pt=(STAND[0], STAND[1], 1.65), fstop=5)
 
 
 def s_switched(t, t0, t1):
@@ -1438,7 +1438,7 @@ def s_guesses(t, t0, t1):
     sf = ramp(t, W("unproven") - 0.12, W("unproven") + 0.02)
     stamp(sf, lin(t, W("unproven") + 0.02, W("unproven") + 0.35))
     shake = 0.01 * math.exp(-((t - W("unproven") - 0.03) / 0.08) ** 2) * math.sin(t * 90)
-    board_cam(t, t0, t1, z=0.48 + shake, d0=2.7, d1=2.55)
+    board_cam(t, t0, t1, z=0.38 + shake, d0=3.2, d1=3.05)     # stamp, cards and caption each get their own space
 
 
 def s_end(t, t0, t1):

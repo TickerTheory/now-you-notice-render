@@ -63,7 +63,47 @@ def person(name="Zach", parts=PARTS, folder=None, shirt=None, pants=None, hair=N
         if keys:
             for k in keys.key_blocks[1:]:
                 k.value = 0.0
+    hide_under(main, "tshirt")
     return main
+
+
+def hide_under(arm, cloth="tshirt", reach=0.08, edge=0.035):
+    """Mask the skin that sits under a garment, so it can never poke through the cloth when the arms move.
+    Skin within `edge` of the garment's openings (collar, sleeves, hem) is kept, so no gap shows there."""
+    from mathutils.bvhtree import BVHTree
+    from mathutils.kdtree import KDTree
+    body = next((o for o in arm.children if o.type == "MESH" and "body" in o.name.lower()), None)
+    garm = next((o for o in arm.children if o.type == "MESH" and cloth in o.name), None)
+    if not body or not garm:
+        return 0
+    gm, bm = garm.matrix_world, body.matrix_world
+    gverts = [gm @ v.co for v in garm.data.vertices]
+    tree = BVHTree.FromPolygons(gverts, [tuple(f.vertices) for f in garm.data.polygons])
+    count = {}
+    for f in garm.data.polygons:
+        for e in f.edge_keys:
+            count[e] = count.get(e, 0) + 1
+    rim = {v for e, n in count.items() if n == 1 for v in e}
+    kd = KDTree(max(len(rim), 1))
+    for i in rim:
+        kd.insert(gverts[i], i)
+    kd.balance()
+    hide = []
+    for v in body.data.vertices:
+        w = bm @ v.co
+        loc, nrm, _, dist = tree.find_nearest(w, reach)
+        if loc is None:
+            continue
+        if rim and kd.find(w)[2] < edge:
+            continue
+        if (w - loc).dot(nrm) < 0.004:             # behind (inside) the cloth surface
+            hide.append(v.index)
+    vg = body.vertex_groups.new(name="under_" + cloth)
+    vg.add(hide, 1.0, "REPLACE")
+    m = body.modifiers.new("hide under " + cloth, "MASK")
+    m.vertex_group = vg.name
+    m.invert_vertex_group = True
+    return len(hide)
 
 
 def morph(arm, name, value):
