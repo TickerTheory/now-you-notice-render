@@ -62,6 +62,15 @@ for ci, c in enumerate(chunks):
         line = " ".join((YELLOW if j == k else WHITE) + x["word"] for j, x in enumerate(c))
         events.append(f"Dialogue: 0,{ts(a)},{ts(b)},Cap,,0,0,0,,{line}")
 
+# --- series tag in the last seconds (SOUND_JSON "end_tag": {"title": "NOW YOU NOTICE #2", "sub": "follow for #3"})
+tag = sound.get("end_tag")
+if tag:
+    a = max(words[-1]["end"] + 0.2, end - 3.2)
+    txt = r"{\fad(400,0)\fs64\b1}" + tag["title"]
+    if tag.get("sub"):
+        txt += r"\N{\fs46\b0\c&H00D7FF&}" + tag["sub"]
+    events.append(f"Dialogue: 1,{ts(a)},{ts(end)},Tag,,0,0,0,,{txt}")
+
 ass = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -71,6 +80,7 @@ WrapStyle: 2
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Cap,Inter ExtraBold,82,&H00FFFFFF,&H00FFFFFF,&H00141414,&H64000000,0,0,0,0,100,100,0,0,1,5,2,2,90,90,560,1
+Style: Tag,Inter ExtraBold,64,&H00FFFFFF,&H00FFFFFF,&H00141414,&H64000000,0,0,0,0,100,100,2,0,1,4,2,8,90,90,240,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

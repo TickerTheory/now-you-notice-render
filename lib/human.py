@@ -67,7 +67,7 @@ def person(name="Zach", parts=PARTS, folder=None, shirt=None, pants=None, hair=N
     return main
 
 
-def hide_under(arm, cloth="tshirt", reach=0.08, edge=0.035):
+def hide_under(arm, cloth="tshirt", reach=0.08, edge=0.035, arm_edge=0.075):
     """Mask the skin that sits under a garment, so it can never poke through the cloth when the arms move.
     Skin within `edge` of the garment's openings (collar, sleeves, hem) is kept, so no gap shows there."""
     from mathutils.bvhtree import BVHTree
@@ -88,13 +88,15 @@ def hide_under(arm, cloth="tshirt", reach=0.08, edge=0.035):
     for i in rim:
         kd.insert(gverts[i], i)
     kd.balance()
+    arm_groups = {g.index for g in body.vertex_groups if "upperarm" in g.name.lower()}
     hide = []
     for v in body.data.vertices:
         w = bm @ v.co
         loc, nrm, _, dist = tree.find_nearest(w, reach)
         if loc is None:
             continue
-        if rim and kd.find(w)[2] < edge:
+        on_arm = sum(g.weight for g in v.groups if g.group in arm_groups) > 0.5
+        if rim and kd.find(w)[2] < (arm_edge if on_arm else edge):   # sleeves ride up when the arms lift: keep more skin
             continue
         if (w - loc).dot(nrm) < 0.004:             # behind (inside) the cloth surface
             hide.append(v.index)

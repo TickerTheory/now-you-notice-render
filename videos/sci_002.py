@@ -1415,8 +1415,8 @@ def s_hook(t, t0, t1):
     emitting(TEAL, 2.5 + 2.0 * (0.5 + 0.5 * math.sin(t * 5.0)) * (1 - ramp(t, 1.2, 2.0)))
     put(L_WAKE, MX + 0.029, crown(H_MORNING) + 0.004, ramp(t, W("morning") - 0.2, W("morning") + 0.1))
     c = Vector((MX - 0.08, POST_FRONT - 0.07, crown(H_MORNING) - 0.085))
-    a = (c + Vector((0.26, -0.80, 0.07)), c, 50)
-    b = (c + Vector((0.20, -0.66, 0.06)), c + Vector((0, 0, -0.005)), 50)
+    a = (c + Vector((0.30, -0.98, 0.10)), c + Vector((0.01, 0, 0.02)), 44)    # whole head, the line and the whole clock
+    b = (c + Vector((0.24, -0.84, 0.09)), c + Vector((0.01, 0, 0.015)), 44)
     drift(t, t0, t1, a, b, focus_pt=c + Vector((-0.03, 0.03, 0.03)), fstop=3.2)
     HANDHELD[0] = 0.5
 
