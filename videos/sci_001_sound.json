@@ -1,4 +1,5 @@
 {
+  "end_tag": {"title": "NOW YOU NOTICE", "sub": "Follow to notice more"},
  "bed": {"sound": "bed", "db": -25},
  "cues": [
   [0.00, "airflow", -15, 3.5], [0.05, "whoosh", -18],

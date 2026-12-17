@@ -537,7 +537,9 @@ def measure(t, tb, h, mark_obj=None, keep_book=True, carry=True):
     grip_pt = BOOK.location + BOOK.rotation_quaternion @ Vector((-BOOK_W / 2 - 0.055, -0.01, BOOK_T * 0.5))
     inv = Matrix.Rotation(-you.rotation_euler.z, 3, "Z")
     grip_local = inv @ (grip_pt - Vector(you.location))
-    right = Vector(HAND_DOWN_R).lerp(grip_local, hold) if carry else Vector(HAND_DOWN_R)
+    # the hand comes down the way it went up: out at his side, never in a straight line across his chest
+    side_r = Vector((-0.42, -0.08, 1.30))
+    right = _bez(Vector(HAND_DOWN_R), side_r, grip_local, hold) if carry else Vector(HAND_DOWN_R)
     if not carry:
         right = None
     # -- the pencil (left hand, on the door side)
@@ -545,7 +547,7 @@ def measure(t, tb, h, mark_obj=None, keep_book=True, carry=True):
     g = ramp(t, tb + 1.05, tb + 1.55)
     z = crown(h) - 0.0015
     tip_draw = Vector((lerp(MARK_X0, MARK_X1, g), POST_FRONT - 0.002, z))
-    dir_draw = Vector((0.35, -0.55, -0.45)).normalized()
+    dir_draw = Vector((0.60, -0.40, -0.25)).normalized()      # the hand comes in from the side, like the book hand
     tip_rest = _local((0.225, -0.10, 0.70))
     dir_rest = Vector((0.0, 0.25, 1.0)).normalized()
     tip = _bez(tip_rest, _local((0.30, -0.35, 1.30)), tip_draw, up) if up < 1 else tip_draw
@@ -554,8 +556,10 @@ def measure(t, tb, h, mark_obj=None, keep_book=True, carry=True):
     PENCIL.rotation_quaternion = Vector((0, 0, 1)).rotation_difference(dvec)
     wrist = tip + dvec * 0.115
     left = inv @ (wrist - Vector(you.location))
+    # elbow out to the side at shoulder height while marking (never cocked back behind the head)
+    pole_l = Vector((0.9, 0.3, 1.2)).lerp(Vector((0.95, -0.20, 1.50)), up)
     if carry:
-        arms(right, left)
+        arms(right, left, pole_l=tuple(pole_l))
         grip(-1, 0.8 * hold)
         grip(1, 0.85)
     if mark_obj is not None:
@@ -1921,7 +1925,10 @@ def render_blurred(t, path):
 if TIMES:
     todo = [(f"t{t:05.2f}", t) for t in TIMES]
 else:
-    todo = [(f"f_{i + 1:04d}", i / FPS) for i in range(FRAMES) if i % PARTS == PART]
+    # --only "7.0-10.2,27-29.5": re-render just those seconds; the rest of the frames are reused from an earlier run
+    ONLY = [tuple(float(x) for x in r.split("-")) for r in opt("--only", "").split(",") if r.strip()]
+    pick = [i for i in range(FRAMES) if not ONLY or any(a <= i / FPS <= b for a, b in ONLY)]
+    todo = [(f"f_{i + 1:04d}", i / FPS) for k, i in enumerate(pick) if k % PARTS == PART]
 for name, t in todo:
     path = os.path.join(OUT, name + ".png")
     if os.path.exists(path) and os.path.getsize(path) > 0:

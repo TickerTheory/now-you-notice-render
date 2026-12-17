@@ -1583,7 +1583,10 @@ def render_blurred(t, path):
 if TIMES:
     todo = [(f"t{t:05.2f}", t) for t in TIMES]
 else:
-    todo = [(f"f_{i + 1:04d}", i / FPS) for i in range(FRAMES) if i % PARTS == PART]
+    # --only "7.0-10.2,27-29.5": re-render just those seconds; the rest of the frames are reused from an earlier run
+    ONLY = [tuple(float(x) for x in r.split("-")) for r in opt("--only", "").split(",") if r.strip()]
+    pick = [i for i in range(FRAMES) if not ONLY or any(a <= i / FPS <= b for a, b in ONLY)]
+    todo = [(f"f_{i + 1:04d}", i / FPS) for k, i in enumerate(pick) if k % PARTS == PART]
 for name, t in todo:
     path = os.path.join(OUT, name + ".png")
     if os.path.exists(path) and os.path.getsize(path) > 0:

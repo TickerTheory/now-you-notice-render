@@ -18,6 +18,14 @@ on:
         description: "Cycles samples per frame"
         required: true
         default: "28"
+      only:
+        description: "Seconds to re-render, e.g. 7.0-10.2,27-29.5 (blank = the whole video; 'none' = no frames, just rebuild captions and sound)"
+        required: false
+        default: ""
+      reuse_run:
+        description: "Run ids whose frames to reuse, oldest first, e.g. 111,222 (needed with 'only'; later runs win)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -39,6 +47,7 @@ jobs:
 
   frames:
     needs: plan
+    if: ${{ inputs.only != 'none' }}
     runs-on: ubuntu-latest
     timeout-minutes: 340
     strategy:
@@ -60,22 +69,44 @@ jobs:
       - name: Render this runner's frames
         env:
           SAMPLES: ${{ inputs.samples }}
-        run: python videos/${{ inputs.video }}.py -- frames --part ${{ matrix.part }} --parts ${{ inputs.parts }}
+          ONLY: ${{ inputs.only }}
+        run: |
+          mkdir -p frames
+          python videos/${{ inputs.video }}.py -- frames --part ${{ matrix.part }} --parts ${{ inputs.parts }} ${ONLY:+--only "$ONLY"}
       - uses: actions/upload-artifact@v4
         with:
           name: frames-${{ matrix.part }}
           path: frames/*.png
-          retention-days: 3
+          retention-days: 14
           compression-level: 0
+          if-no-files-found: ignore
 
   finish:
-    needs: frames
+    needs: [plan, frames]
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
       - name: Install ffmpeg
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-      - uses: actions/download-artifact@v4
+      - name: Earlier frames to reuse
+        if: ${{ inputs.reuse_run != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNS: ${{ inputs.reuse_run }}
+        run: |
+          mkdir -p frames
+          for id in ${RUNS//,/ }; do
+            rm -rf /tmp/old && gh run download "$id" -R "$GITHUB_REPOSITORY" -p 'frames-*' -D /tmp/old
+            find /tmp/old -name 'f_*.png' -exec mv -f {} frames/ \;
+          done
+          echo "reused: $(ls frames | wc -l) frames"
+      - name: This run's frames (replace the reused ones)
+        if: ${{ inputs.only != 'none' }}
+        uses: actions/download-artifact@v4
         with:
           pattern: frames-*
           path: frames

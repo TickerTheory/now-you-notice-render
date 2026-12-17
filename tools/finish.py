@@ -62,7 +62,7 @@ for ci, c in enumerate(chunks):
         line = " ".join((YELLOW if j == k else WHITE) + x["word"] for j, x in enumerate(c))
         events.append(f"Dialogue: 0,{ts(a)},{ts(b)},Cap,,0,0,0,,{line}")
 
-# --- series tag in the last seconds (SOUND_JSON "end_tag": {"title": "NOW YOU NOTICE #2", "sub": "follow for #3"})
+# --- series tag and follow prompt in the last seconds (SOUND_JSON "end_tag": {"title": "NOW YOU NOTICE", "sub": "Follow to notice more"}); never a number
 tag = sound.get("end_tag")
 if tag:
     a = max(words[-1]["end"] + 0.2, end - 3.2)

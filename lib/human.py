@@ -105,6 +105,10 @@ def hide_under(arm, cloth="tshirt", reach=0.08, edge=0.035, arm_edge=0.075):
     m = body.modifiers.new("hide under " + cloth, "MASK")
     m.vertex_group = vg.name
     m.invert_vertex_group = True
+    for g in ("upperarm_l", "upperarm_r"):          # sleeves sit a touch looser, so a raised arm stays inside them
+        if g in garm.vertex_groups:
+            d = garm.modifiers.new("loose " + g, "DISPLACE")
+            d.vertex_group, d.strength, d.mid_level, d.direction = g, 0.012, 0.0, "NORMAL"
     return len(hide)
 
 
