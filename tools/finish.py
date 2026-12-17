@@ -65,7 +65,7 @@ for ci, c in enumerate(chunks):
 # --- series tag and follow prompt in the last seconds (SOUND_JSON "end_tag": {"title": "NOW YOU NOTICE", "sub": "Follow to notice more"}); never a number
 tag = sound.get("end_tag")
 if tag:
-    a = max(words[-1]["end"] + 0.2, end - 3.2)
+    a = max(0.0, end - 3.2)          # the last ~3 s, at the top: it can share the screen with the closing line
     txt = r"{\fad(400,0)\fs64\b1}" + tag["title"]
     if tag.get("sub"):
         txt += r"\N{\fs46\b0\c&H00D7FF&}" + tag["sub"]
