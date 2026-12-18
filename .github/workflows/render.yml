@@ -100,7 +100,7 @@ jobs:
         run: |
           mkdir -p frames
           for id in ${RUNS//,/ }; do
-            rm -rf /tmp/old && gh run download "$id" -R "$GITHUB_REPOSITORY" -p 'frames-*' -D /tmp/old
+            rm -rf /tmp/old && gh run download "$id" -R "$GITHUB_REPOSITORY" -p 'frames-*' -D /tmp/old || { echo "run $id has no frames, skipped"; continue; }
             find /tmp/old -name 'f_*.png' -exec mv -f {} frames/ \;
           done
           echo "reused: $(ls frames | wc -l) frames"
