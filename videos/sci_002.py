@@ -1543,6 +1543,7 @@ def hide_all():
     you.hide_render = False
     for o in you.children:
         o.hide_render = False
+    outfit("home")   # after the unhide above, or the running shorts show over his jeans
 
 
 def bracket(z_top, length, grow):
