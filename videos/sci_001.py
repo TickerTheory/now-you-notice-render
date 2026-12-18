@@ -121,6 +121,39 @@ def ghost_mat(name, color, alpha, emit=0.0):
 # ------------------------------------------------------------------------------------------------- the person
 H = 1.780
 you = human.person(name="you", shirt=(0.16, 0.36, 0.78), pants=(0.32, 0.34, 0.42))
+
+
+def _hide_mouth_inside():
+    """The x-ray face showed the inside of the mouth as a big dark open ring (a gaping mask). The lips stay closed in
+    every shot, so hide the mouth's inside surfaces: faces behind the lips, or facing back into the head, in a small
+    box around the mouth. The outer skin of the lips and chin is untouched."""
+    body = next(o for o in you.children if "body" in o.name.lower() and o.type == "MESH")
+    mw = body.matrix_world
+    hb = you.matrix_world @ you.data.bones["head"].head_local
+    lips = min((mw @ v.co for v in body.data.vertices
+                if abs((mw @ v.co).x) < 0.02 and hb.z - 0.08 < (mw @ v.co).z < hb.z - 0.01), key=lambda p: p.y)
+    from mathutils.bvhtree import BVHTree
+    vg = body.vertex_groups.new(name="mouth_inside")
+    bvh = BVHTree.FromPolygons([mw @ v.co for v in body.data.vertices], [tuple(f.vertices) for f in body.data.polygons])
+
+    def skin(p, d, reach):
+        hit = bvh.ray_cast(p + d * 0.002, d, reach)
+        return hit[0] is not None
+
+    pick = []
+    for v in body.data.vertices:
+        p = mw @ v.co
+        if abs(p.x) < 0.04 and lips.z - 0.050 < p.z < lips.z + 0.012 and lips.y + 0.004 < p.y < lips.y + 0.11:
+            # truly inside the mouth: skin above, below and in front of it. The skin under the chin has nothing below.
+            if skin(p, Vector((0, 0, -1)), 0.045) and skin(p, Vector((0, 0, 1)), 0.06) and skin(p, Vector((0, -1, 0)), 0.06):
+                pick.append(v.index)
+    vg.add(pick, 1.0, "REPLACE")
+    m = body.modifiers.new("hide mouth inside", "MASK")
+    m.vertex_group, m.invert_vertex_group = vg.name, True
+    return len(pick)
+
+
+MOUTH_HIDDEN = _hide_mouth_inside()
 bpy.context.view_layer.update()
 _dg = bpy.context.evaluated_depsgraph_get()
 _body = next(o for o in you.children if o.name.endswith("Body"))
@@ -986,7 +1019,6 @@ def lab_world():
 
 DUVET_M = B.mat("duvet over you", (0.90, 0.40, 0.30), rough=0.85)
 detail(DUVET_M, 500, 0.18)
-SLEEP_DUVET = B.box((B.BED_X, 1.15, 0.68), (1.06, 1.60, 0.20), DUVET_M, 0.06, "duvet over you")
 SLEEP_Z = 0.62
 STAND = (MX - 0.32, 2.05)
 
@@ -997,6 +1029,74 @@ def asleep():
     arms((-0.24, 0.05, 0.95), (0.24, 0.05, 0.95))
     human.morph(you, "blink_left", 1)
     human.morph(you, "blink_right", 1)
+
+
+# a duvet that drapes over him in folds (built once, from his sleeping pose), not a flat slab
+def _drape():
+    """A grid over the bed; each point drops onto his body or the mattress, then the heights are softened."""
+    from mathutils.bvhtree import BVHTree
+    asleep()
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    trees = []
+    for o in you.children:
+        if o.type == "MESH" and not any(k in o.name for k in ("Eye", "Teeth", "Tongue", "lash", "brow")):
+            ev = o.evaluated_get(dg)
+            me = ev.to_mesh()
+            verts = [ev.matrix_world @ v.co for v in me.vertices]
+            polys = [tuple(p.vertices) for p in me.polygons]
+            trees.append(BVHTree.FromPolygons(verts, polys))
+            ev.to_mesh_clear()
+    nx, ny = 70, 110
+    x0, x1, y0, y1 = B.BED_X - 0.62, B.BED_X + 0.62, 0.22, 1.78
+    top = 0.48 + 0.025
+    hz = [[top] * (nx + 1) for _ in range(ny + 1)]
+    floor = [[top] * (nx + 1) for _ in range(ny + 1)]
+    for j in range(ny + 1):
+        for i in range(nx + 1):
+            x, y = x0 + (x1 - x0) * i / nx, y0 + (y1 - y0) * j / ny
+            best = top
+            for tr in trees:
+                hit = tr.ray_cast(Vector((x, y, 2.0)), Vector((0, 0, -1)))
+                if hit[0] is not None:
+                    best = max(best, hit[0].z + 0.03)
+            floor[j][i] = best
+            edge = abs(x - B.BED_X) - 0.50
+            if edge > 0:                         # past the mattress edge the duvet hangs down
+                floor[j][i] = top - edge * 2.2
+            hz[j][i] = floor[j][i]
+    for _ in range(45):                          # soften into folds that rest on him, never through him
+        nh = [row[:] for row in hz]
+        for j in range(1, ny):
+            for i in range(1, nx):
+                avg = (hz[j - 1][i] + hz[j + 1][i] + hz[j][i - 1] + hz[j][i + 1]) / 4
+                nh[j][i] = max(floor[j][i], 0.5 * hz[j][i] + 0.5 * avg)
+        hz = nh
+    verts, faces = [], []
+    for j in range(ny + 1):
+        for i in range(nx + 1):
+            x, y = x0 + (x1 - x0) * i / nx, y0 + (y1 - y0) * j / ny
+            wob = 0.002 * math.sin(i * 0.5 + j * 0.17) * math.sin(j * 0.11 + i * 0.07)
+            verts.append((x, y, hz[j][i] + wob))
+    for j in range(ny):
+        for i in range(nx):
+            a = j * (nx + 1) + i
+            faces.append((a, a + 1, a + nx + 2, a + nx + 1))
+    me = bpy.data.meshes.new("duvet drape")
+    me.from_pydata(verts, [], faces)
+    o = bpy.data.objects.new("duvet drape", me)
+    bpy.context.collection.objects.link(o)
+    sol = o.modifiers.new("thick", "SOLIDIFY")
+    sol.thickness = 0.03
+    sol.offset = 1.0
+    o.modifiers.new("soft", "SUBSURF").render_levels = 1
+    B.obj_finish(o, DUVET_M)
+    return [o]
+
+
+SLEEP_DUVET = _drape()[0]
+SLEEP_DUVET.hide_render = True
+ROOM_DUVET = [o for o in bpy.data.objects if o.name.startswith("duvet") and o.type == "MESH" and o is not SLEEP_DUVET]
 
 
 # ------------------------------------------------------------------------------------------------- camera
@@ -1069,6 +1169,8 @@ def hide_all():
     human.morph(you, "look_right", 0)
     xray(0)
     SLEEP_DUVET.hide_render = True
+    for o in ROOM_DUVET:
+        o.hide_render = False
     SUN.rotation_euler = SUN_ROOM
     FACE.data.energy = 0
     arms(None, None)
@@ -1169,7 +1271,7 @@ def curl(side, amount):
         pb.rotation_euler = (math.radians(a * amount), 0, 0)
 
 
-def press(side, f):
+def press(side, f, relaxed_start=False):
     """Bring one hand up so the index fingertip presses that nostril shut (f: 0 hand down .. 1 pressing)."""
     sfx = "_r" if side < 0 else "_l"
     c, tgt, pole = ik["hand" + sfx]
@@ -1190,7 +1292,10 @@ def press(side, f):
     tgt.location = wrist
     tgt.rotation_mode = "QUATERNION"
     tgt.rotation_quaternion = rq @ rest_rot
-    pole.location = mw @ (Vector((side * 0.45, -0.55, 0.95)) / K)
+    pole_press = Vector((side * 0.45, -0.55, 0.95))
+    if relaxed_start:   # while the hand still hangs at his side, the elbow hangs too (no sleeve bunched up by a raised elbow)
+        pole_press = Vector((side * 0.9, 0.3, 1.2)).lerp(pole_press, smooth(min(1.0, f * 2.5)))
+    pole.location = mw @ (pole_press / K)
     curl(side, f)
     if f > 0.0:          # the solver trades a little reach for the hand's angle: walk the wrist until the tip lands
         for _ in range(4):
@@ -1210,7 +1315,7 @@ def s_press(t, t0, t1, side, press_at=None):
     bpy.context.view_layer.update()
     arms(None, None)
     pa = t0 + 0.05 if press_at is None else press_at
-    press(side, ramp(t, pa, pa + 0.55))
+    press(side, ramp(t, pa, pa + 0.55), relaxed_start=press_at is not None)
     other = -side
     sfx = "_r" if other < 0 else "_l"
     c, tgt, pole = ik["hand" + sfx]
@@ -1385,13 +1490,40 @@ def s_brain(t, t0, t1):
     head_cam(t, t0, t1, 52, 40, 0.40, 0.34, 0.03, 0.02, lens=50, aim=(0, -0.045, 1.590))
 
 
+def s_hours(t, t0, t1):
+    """14a: 'Shifts change every couple of hours,'  back with him in the room: the clock races through the day and the
+    sunlight swings round (time passing shown in the world, not only on a card), a slow push in (reason: hours go by)."""
+    daylight(1.0)
+    alive(t)
+    clock_between(t, t0 + 0.1, t1 - 0.1, (9, 0), (15, 0))
+    stand_at(*STAND, heading=math.radians(-8))
+    pose(None)
+    you.location.z = 0.003 * math.sin(t * 1.6)
+    bpy.context.view_layer.update()
+    for side in (-1, 1):
+        sfx = "_r" if side < 0 else "_l"
+        c, tgt, pole = ik["hand" + sfx]
+        c.influence, c.use_rotation = 1.0, False
+        tgt.location = you.matrix_world @ (Vector((side * 0.21, -0.03, 0.85)) / K)
+        pole.location = you.matrix_world @ (Vector((side * 0.9, 0.3, 1.2)) / K)
+        curl(side, 0.3)
+    f = ramp(t, t0, t1)
+    SUN.rotation_euler = (SUN_ROOM.x + math.radians(30) * f, SUN_ROOM.y, SUN_ROOM.z + math.radians(40) * f)
+    FACE.data.energy = 18
+    FACE.location = Vector((STAND[0] + 0.3, STAND[1] - 1.0, 1.9))
+    look(FACE, (STAND[0], STAND[1], 1.6))
+    c = Vector((STAND[0] + 0.06, STAND[1] - 0.10, 1.58))
+    drift(t, t0, t1, (c + Vector((0.42, -1.25, 0.04)), c + Vector((0.04, 0, 0.0)), 40),
+          (c + Vector((0.34, -1.05, 0.03)), c + Vector((0.04, 0, 0.01)), 42), focus_pt=c, fstop=2.8)
+
+
 def s_couple(t, t0, t1):
     """14: 'Shifts change every couple of hours, though it varies a lot.'"""
     board(t)
-    timeline(TL_A, lin(t, t0 + 0.1, W("varies") + 0.3))
+    timeline(TL_A, lin(t, t0 + 0.05, t1 - 0.35))
     for o in TL_LBL[:1] + TL_SIDES[:2]:
         o.hide_render = False
-    TL_HRS[0].hide_render = t < W("couple") - 0.05
+    TL_HRS[0].hide_render = False
     board_cam(t, t0, t1, z=0.55, d0=1.95, d1=1.85)
 
 
@@ -1401,6 +1533,8 @@ def s_bed(t, t0, t1):
     clock(1, 20)
     asleep()
     SLEEP_DUVET.hide_render = False
+    for o in ROOM_DUVET:
+        o.hide_render = True
     head = Vector((B.BED_X, 2.02, 0.70))
     drift(t, t0, t1, (head + Vector((0.50, -0.38, 0.62)), head, 36), (head + Vector((0.42, -0.30, 0.56)), head, 38),
           focus_pt=head, fstop=2.8)
@@ -1463,7 +1597,8 @@ SHOTS = [
     (SENT[11][0] - 0.08, s_study),
     (SENT[12][0] - 0.08, s_1895),
     (SENT[13][0] - 0.08, s_brain),
-    (SENT[14][0] - 0.08, s_couple),
+    (SENT[14][0] - 0.08, s_hours),
+    (W("though") - 0.08, s_couple),
     (SENT[15][0] - 0.08, s_bed),
     (WA("one", SENT[15][0]) - 0.06, s_asleep),
     (SENT[16][0] - 0.08, s_why),
@@ -1483,7 +1618,38 @@ def frame(t):
             for o in TAGS + [QMARK]:          # labels turn to the camera this shot has just placed
                 if not o.hide_render:
                     o.rotation_euler = (CAM.location - o.location).to_track_quat("Z", "Y").to_euler()
+            keep_tags_in_frame()
             handheld(t, HANDHELD[0])
+            return
+
+
+def keep_tags_in_frame(margin=0.06):
+    """No label is ever cut by the edge of the picture: slide any that pokes out back inside, along the camera's
+    own left-right (and up-down) direction, keeping its size."""
+    from bpy_extras.object_utils import world_to_camera_view
+    for _ in range(3):
+        bpy.context.view_layer.update()
+        moved = False
+        cm = CAM.matrix_world.to_3x3().normalized()
+        right, up = cm @ Vector((1, 0, 0)), cm @ Vector((0, 1, 0))
+        for o in TAGS + [QMARK]:
+            if o.hide_render:
+                continue
+            pts = [world_to_camera_view(S, CAM, o.matrix_world @ Vector(c)) for c in o.bound_box]
+            x0, x1 = min(p.x for p in pts), max(p.x for p in pts)
+            y0, y1 = min(p.y for p in pts), max(p.y for p in pts)
+            dx = (margin - x0) if x0 < margin else ((1 - margin) - x1 if x1 > 1 - margin else 0.0)
+            dy = (margin - y0) if y0 < margin else ((1 - margin) - y1 if y1 > 1 - margin else 0.0)
+            if dx == 0.0 and dy == 0.0:
+                continue
+            depth = max(0.01, sum(p.z for p in pts) / len(pts))
+            vf = CAM.data.view_frame(scene=S)                       # the frame's corners at distance 1 (|z| = 1)
+            dist1 = abs(vf[0].z)
+            fw = (max(v.x for v in vf) - min(v.x for v in vf)) / dist1 * depth
+            fh = (max(v.y for v in vf) - min(v.y for v in vf)) / dist1 * depth
+            o.location += right * dx * fw + up * dy * fh
+            moved = True
+        if not moved:
             return
 
 

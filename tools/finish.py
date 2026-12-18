@@ -89,10 +89,23 @@ ass_path = os.path.abspath(out) + ".ass"
 open(ass_path, "w").write(ass)
 
 # --- sound
+def bed_drop(bed):
+    """The background ducks for a moment just before the main reveal (owner's rule): down over 0.15 s about 0.6 s
+    before 'drop_at', held low, back up over 0.45 s just after. Voice and effects are untouched."""
+    a = bed.get("drop_at")
+    if a is None:
+        return ""
+    lo = 0.06
+    e = (f"if(lt(t,{a - 0.6:.3f}),1,if(lt(t,{a - 0.45:.3f}),1-(1-{lo})*(t-{a - 0.6:.3f})/0.15,"
+         f"if(lt(t,{a + 0.15:.3f}),{lo},if(lt(t,{a + 0.6:.3f}),{lo}+(1-{lo})*(t-{a + 0.15:.3f})/0.45,1))))")
+    return f"volume='{e}':eval=frame,"
+
+
 inputs = ["-framerate", str(fps), "-i", os.path.join(frames, "f_%04d.png"), "-i", voice,
           "-stream_loop", "-1", "-i", os.path.join(sfx_dir, sound["bed"]["sound"] + ".mp3")]
 parts = [f"[1:a]aresample=48000,volume=0dB[v]",
-         f"[2:a]aresample=48000,atrim=0:{end:.3f},volume={sound['bed']['db']}dB,afade=t=in:d=1,afade=t=out:st={end - 1.5:.3f}:d=1.5[bed]"]
+         f"[2:a]aresample=48000,atrim=0:{end:.3f},volume={sound['bed']['db']}dB,{bed_drop(sound['bed'])}"
+         f"afade=t=in:d=1,afade=t=out:st={end - 1.5:.3f}:d=1.5[bed]"]
 labels = ["[v]", "[bed]"]
 for i, cue in enumerate(sound["cues"]):
     at, name, db = cue[0], cue[1], cue[2]

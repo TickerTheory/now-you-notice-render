@@ -105,7 +105,88 @@ H_RUN = H_MORNING - 0.008   # after the run: less than an ordinary day (shown on
 H_MIDMORNING = H_MORNING - 0.014
 
 # ------------------------------------------------------------------------------------------------- the person
-you = human.person(name="you", shirt=(0.16, 0.36, 0.78), pants=(0.32, 0.34, 0.42))
+you = human.person(name="you", shirt=(0.16, 0.36, 0.78), pants=(0.32, 0.34, 0.42),
+                   parts=human.PARTS + ["clothing_shorts.glb"])
+
+# ---- outfits: jeans and shoes at home; running shorts for the run; shorts and socks (no shoes) on the space station
+JEANS = [o for o in you.children if "jeans" in o.name.lower()]
+SHOES = [o for o in you.children if "shoes" in o.name.lower()]
+SHORTS = [o for o in you.children if "shorts" in o.name.lower()]
+_BODY = next(o for o in you.children if "body" in o.name.lower() and o.type == "MESH")
+_SHORTS_M = bpy.data.materials.new("running shorts")
+_SHORTS_M.use_nodes = True
+_sb = next(n for n in _SHORTS_M.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+_sb.inputs["Base Color"].default_value = (0.045, 0.05, 0.06, 1)
+_sb.inputs["Roughness"].default_value = 0.7
+for _o in SHORTS:
+    _o.data.materials.clear()
+    _o.data.materials.append(_SHORTS_M)
+SOCK = bpy.data.materials.new("socks")
+SOCK.use_nodes = True
+_kb = next(n for n in SOCK.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+_kb.inputs["Base Color"].default_value = (0.55, 0.56, 0.58, 1)
+_kb.inputs["Roughness"].default_value = 0.95
+_SKIN_M = _BODY.material_slots[0].material
+_BODY.data.materials.append(_SKIN_M)               # slot for the feet: skin normally, socks in space
+_FEET_SLOT = len(_BODY.data.materials) - 1
+_ank = max((you.matrix_world @ you.data.bones[b].head_local).z for b in ("foot_l", "foot_r"))
+_gi = {g.index for g in _BODY.vertex_groups if g.name.startswith(("foot_", "ball_", "toe"))}
+_bw = _BODY.matrix_world
+for _p in _BODY.data.polygons:
+    _vs = [_BODY.data.vertices[i] for i in _p.vertices]
+    if all((_bw @ v.co).z < _ank * 1.45 for v in _vs) and any(
+            any(gg.group in _gi and gg.weight > 0.3 for gg in v.groups) or (_bw @ v.co).z < _ank * 1.2 for v in _vs):
+        _p.material_index = _FEET_SLOT
+
+
+_SHIRT = next(o for o in you.children if "tshirt" in o.name.lower())
+_SG = {g.name: g.index for g in _SHIRT.vertex_groups}
+_HEM = []                                            # shirt verts that follow the thighs: (vertex, thigh group, weight)
+for _v in _SHIRT.data.vertices:
+    for _g in _v.groups:
+        if _g.group in (_SG.get("thigh_l"), _SG.get("thigh_r")) and _g.weight > 0.0:
+            _HEM.append((_v.index, _g.group, _g.weight))
+
+
+def shirt_free_of_thighs(on):
+    """With the hips bent (floating), a hem that follows the thighs bulges out like a belly. While on, the hem
+    follows the pelvis instead; off puts the original weights back."""
+    pel = _SHIRT.vertex_groups["pelvis"]
+    for vi, gi, w in _HEM:
+        _SHIRT.vertex_groups[gi].add([vi], 0.0 if on else w, "REPLACE")
+    if on:
+        extra = {}
+        for vi, gi, w in _HEM:
+            extra[vi] = extra.get(vi, 0.0) + w
+        for vi, w in extra.items():
+            base = next((g.weight for g in _SHIRT.data.vertices[vi].groups if g.group == pel.index), 0.0)
+            _PEL_BASE.setdefault(vi, base)
+            pel.add([vi], min(1.0, _PEL_BASE[vi] + w), "REPLACE")
+    else:
+        for vi, base in _PEL_BASE.items():
+            pel.add([vi], base, "REPLACE")
+
+
+_PEL_BASE = {}
+
+
+def loose_sleeves(k=1.0):
+    """The sleeves stand a little off the arm (k=1, as built). Less in shots where it reads as shoulder pads."""
+    for m in _SHIRT.modifiers:
+        if m.type == "DISPLACE" and m.name.startswith("loose"):
+            m.strength = 0.012 * k
+
+
+def outfit(kind="home"):
+    for o in JEANS:
+        o.hide_render = kind != "home"
+    for o in SHORTS:
+        o.hide_render = kind == "home"
+    for o in SHOES:
+        o.hide_render = kind == "space"
+    _BODY.data.materials[_FEET_SLOT] = SOCK if kind == "space" else _SKIN_M
+
+
 bpy.context.view_layer.update()
 _dg = bpy.context.evaluated_depsgraph_get()
 _body = next(o for o in you.children if o.name.endswith("Body"))
@@ -125,6 +206,19 @@ for bone, chain in (("hand_r", 3), ("hand_l", 3)):
         bpy.context.collection.objects.link(o)
     c.target, c.pole_target, c.chain_count = tgt, pole, chain
     ik[bone] = (c, tgt, pole)
+
+# Exact arms for the measuring moves: the elbow is placed by geometry and the upper arm and forearm simply point at
+# the elbow and the wrist. Nothing is left to a solver, so the elbow can never flip or swing behind the arm.
+track = {}
+for sd in ("l", "r"):
+    pair = []
+    for bone, nm in ((f"upperarm_{sd}", f"el-{sd}"), (f"lowerarm_{sd}", f"wr-{sd}")):
+        e = bpy.data.objects.new(nm, None)
+        bpy.context.collection.objects.link(e)
+        dt = you.pose.bones[bone].constraints.new("DAMPED_TRACK")
+        dt.target, dt.track_axis, dt.influence = e, "TRACK_Y", 0.0
+        pair.append((dt, e))
+    track[sd] = pair
 
 CLIPS = {n: bpy.data.actions[n] for n in ("walk", "run", "idle_breathe")}
 
@@ -151,13 +245,28 @@ def pose(clip=None, clip_t=0.0):
         S.frame_set(1)
 
 
-def arms(right=None, left=None, pole_r=None, pole_l=None):
-    """right/left: None (follow the clip) or a point in the person's own space (metres, feet at 0, facing -y)."""
+def arms(right=None, left=None, pole_r=None, pole_l=None, wrist_r=False, wrist_l=False):
+    """right/left: None (follow the clip) or a point in the person's own space (metres, feet at 0, facing -y).
+    wrist_r / wrist_l: that target is the wrist, not the fingertips. The elbow then follows its pole reliably
+    (with the fingertips as the target, the hand joins the chain and the elbow can loop behind the arm)."""
+    ik["hand_r"][0].use_tail = not wrist_r
+    ik["hand_l"][0].use_tail = not wrist_l
+    ik["hand_r"][0].chain_count = 2 if wrist_r else 3       # upper arm and forearm only: the collarbone stays put
+    ik["hand_l"][0].chain_count = 2 if wrist_l else 3
+    # measured: with the wrist as target and a 2-bone chain, -90 degrees puts the elbow out at the side, toward its pole
+    ik["hand_r"][0].pole_angle = math.radians(-90) if wrist_r else 0.0
+    ik["hand_l"][0].pole_angle = math.radians(-90) if wrist_l else 0.0
     mw = Matrix.LocRotScale(you.location, you.rotation_euler, you.scale)   # current, even before a scene update
     side = {"hand_r": (right, -1, pole_r), "hand_l": (left, 1, pole_l)}
     for bone, (p, sgn, pl) in side.items():
         c, tgt, pole = ik[bone]
         c.influence = 0.0 if p is None else 1.0
+        if p is not None and not c.use_tail:
+            # a wrist right next to its shoulder folds the arm shut and the elbow snaps: keep it 26 cm away
+            sh = Vector((sgn * 0.186, -0.02, 1.415))
+            d = Vector(p) - sh
+            if d.length < 0.26:
+                p = sh + d.normalized() * 0.26
         if p is not None:
             tgt.location = mw @ (Vector(p) / K)
             pole.location = mw @ (Vector(pl or (sgn * 0.9, 0.3, 1.2)) / K)
@@ -389,6 +498,9 @@ M_MORN, M_NIGHT, M_HOUR, M_MID, M_RUN, M_DAY = (mark(TEAL, "mark morning"), mark
                                                  mark(WHITE, "mark first hour"), mark(WHITE, "mark mid-morning"),
                                                  mark(WHITE, "mark after run"), mark(ORANGE, "mark normal day"))
 MARKS = [M_MORN, M_NIGHT, M_HOUR, M_MID, M_RUN, M_DAY]
+LEVEL_M = B.mat("morning level", (0.10, 0.85, 0.78), emit=1.2)
+LEVEL = B.box((0, 0, 0), (0.30, 0.0025, 0.0018), LEVEL_M, 0, "morning level over his head")   # this morning's height, carried over his hair
+LEVEL.hide_render = True
 
 
 def crown(h):
@@ -517,6 +629,50 @@ def book_on_head(h):
 MARK_X0, MARK_X1 = MX - 0.028, MX + 0.028
 
 
+SHOULDER_L, SHOULDER_R = Vector((0.186, -0.02, 1.415)), Vector((-0.186, -0.02, 1.415))
+# Which way each elbow bends, along the move (person space). The bend must never line up with the arm itself, or
+# the elbow has no side to go to and flips. While the hand sweeps up out at his side the elbow bends slightly
+# forward (never back into the wall); once the hand is up at the head the elbow points out to the side.
+def _bend_l(up):
+    return Vector((0.0, -1.0, 0.0)).lerp(Vector((1.0, -0.3, 0.0)), smooth(ramp(up, 0.55, 0.95))).normalized()
+
+
+def _bend_r(fb, hold):
+    if hold >= 1.0:
+        return Vector((-1.0, -0.2, 0.0)).normalized()
+    return Vector((-1.0, -0.2, 0.0)).lerp(Vector((-0.2, -1.0, 0.3)), smooth(min(1.0, (1 - hold) * 2.5))).normalized()
+
+
+ARM_LOG = []
+
+
+def arm_exact(sd, wrist, bend):
+    """Place one arm exactly (person space): the wrist where asked, the elbow bent toward the direction bend."""
+    up_b, lo_b = you.data.bones[f"upperarm_{sd}"], you.data.bones[f"lowerarm_{sd}"]
+    hand_b = you.data.bones[f"hand_{sd}"]
+    l1 = (lo_b.head_local - up_b.head_local).length * K
+    l2 = (hand_b.head_local - lo_b.head_local).length * K
+    sh = SHOULDER_L if sd == "l" else SHOULDER_R
+    w = Vector(wrist)
+    d = w - sh
+    dist = max(0.26, min(l1 + l2 - 0.01, d.length))     # never folded shut, never locked straight
+    u = d.normalized()
+    w = sh + u * dist
+    a = (l1 * l1 - l2 * l2 + dist * dist) / (2 * dist)
+    h = math.sqrt(max(0.0, l1 * l1 - a * a))
+    b = Vector(bend)
+    b = b - u * b.dot(u)
+    ARM_LOG.append(b.length)          # how far the bend is from lining up with the arm (checked by the probe)
+    b = b.normalized()
+    el = sh + u * a + b * h
+    mw = Matrix.LocRotScale(you.location, you.rotation_euler, you.scale)
+    ik[f"hand_{sd}"][0].influence = 0.0
+    (dt1, e1), (dt2, e2) = track[sd]
+    e1.location, e2.location = mw @ (el / K), mw @ (w / K)
+    dt1.influence = dt2.influence = 1.0
+    return el
+
+
 def measure(t, tb, h, mark_obj=None, keep_book=True, carry=True):
     """One real measurement starting at time tb: the right hand lifts the book and sets it flat on the head against
     the frame, lets go and lowers; the left hand brings the pencil up and draws a line along the book's underside,
@@ -538,28 +694,35 @@ def measure(t, tb, h, mark_obj=None, keep_book=True, carry=True):
     inv = Matrix.Rotation(-you.rotation_euler.z, 3, "Z")
     grip_local = inv @ (grip_pt - Vector(you.location))
     # the hand comes down the way it went up: out at his side, never in a straight line across his chest
-    side_r = Vector((-0.42, -0.08, 1.30))
-    right = _bez(Vector(HAND_DOWN_R), side_r, grip_local, hold) if carry else Vector(HAND_DOWN_R)
+    side_r = Vector((-0.62, -0.10, 1.30))                      # wide out at his side, arm nearly straight
+    ctrl_r = side_r * 2 - (Vector(HAND_DOWN_R) + grip_local) / 2
+    right = _bez(Vector(HAND_DOWN_R), ctrl_r, grip_local, hold) if carry else Vector(HAND_DOWN_R)
+    hand_dir = Vector((0.0, 0.0, -1.0)).lerp(Vector((-0.9, 0.0, 0.45)).normalized(), smooth(hold)).normalized()
+    right = right - hand_dir * 0.045                    # aim the wrist: the hand is 4.5 cm long
     if not carry:
         right = None
-    # -- the pencil (left hand, on the door side)
-    up = ramp(t, tb + 0.55, tb + 1.05) * (1 - ramp(t, tb + 1.65, tb + 2.05))
+    # -- the pencil (left hand, on the door side). The arm rises OUT TO HIS SIDE (elbow leading, like the book arm),
+    # the hand comes round to the front of the casing just under the book, draws, and goes back down the same way.
+    # Checked against joint positions: the elbow stays in front of the wall and out past the shoulder throughout.
+    up = ramp(t, tb + 0.55, tb + 1.05) * (1 - ramp(t, tb + 1.65, tb + 2.10))
     g = ramp(t, tb + 1.05, tb + 1.55)
     z = crown(h) - 0.0015
     tip_draw = Vector((lerp(MARK_X0, MARK_X1, g), POST_FRONT - 0.002, z))
-    dir_draw = Vector((0.60, -0.40, -0.25)).normalized()      # the hand comes in from the side, like the book hand
+    dir_draw = Vector((0.40, -0.80, -0.45)).normalized()      # pencil points back into the casing, hand below and in front
     tip_rest = _local((0.225, -0.10, 0.70))
     dir_rest = Vector((0.0, 0.25, 1.0)).normalized()
-    tip = _bez(tip_rest, _local((0.30, -0.35, 1.30)), tip_draw, up) if up < 1 else tip_draw
-    dvec = dir_rest.lerp(dir_draw, up).normalized()
+    side_pt = _local((0.65, -0.10, 1.28))                      # hand wide out at his side, arm nearly straight
+    ctrl = side_pt * 2 - (tip_rest + tip_draw) / 2             # the curve passes THROUGH side_pt halfway
+    tip = _bez(tip_rest, ctrl, tip_draw, smooth(up)) if up < 1 else tip_draw
+    dvec = dir_rest.lerp(dir_draw, smooth(up)).normalized()
     PENCIL.location = tip
     PENCIL.rotation_quaternion = Vector((0, 0, 1)).rotation_difference(dvec)
-    wrist = tip + dvec * 0.115
+    wrist = tip + dvec * 0.13
     left = inv @ (wrist - Vector(you.location))
-    # elbow out to the side at shoulder height while marking (never cocked back behind the head)
-    pole_l = Vector((0.9, 0.3, 1.2)).lerp(Vector((0.95, -0.20, 1.50)), up)
+    left = left - (left - SHOULDER_L).normalized() * 0.045        # aim the wrist, not the knuckles
     if carry:
-        arms(right, left, pole_l=tuple(pole_l))
+        arm_exact("l", left, _bend_l(up))
+        arm_exact("r", right, _bend_r(fb, hold))
         grip(-1, 0.8 * hold)
         grip(1, 0.85)
     if mark_obj is not None:
@@ -1347,7 +1510,10 @@ def tag(o, z, where, alpha, x=None):
 
 
 def hide_all():
-    for o in MARKS + LABELS + [BR, GUIDE, GROW_BEFORE, GROW_AFTER, L_GROW]:
+    outfit("home")
+    shirt_free_of_thighs(False)
+    loose_sleeves(1.0)
+    for o in MARKS + LABELS + [BR, GUIDE, GROW_BEFORE, GROW_AFTER, L_GROW, LEVEL]:
         o.hide_render = True
     tape(0, 0, 0)
     show_props(False, False)
@@ -1362,6 +1528,10 @@ def hide_all():
     all_room_lights(True)
     for k in ik.values():
         k[0].influence = 0.0
+        k[0].use_tail, k[0].chain_count, k[0].pole_angle, k[0].use_rotation = True, 3, 0.0, False
+    for pair in track.values():
+        for dt, _ in pair:
+            dt.influence = 0.0
     grip(-1, 0)
     grip(1, 0)
     emitting(DISC, 1.5)
@@ -1407,21 +1577,30 @@ def wide_window(t, t0=None, t1=None, span=None):
 
 # ------------------------------------------------------------------------------------------------- shots, each placed on the narration
 def s_hook(t, t0, t1):
-    """0: 'Right now, you're shorter than you were this morning.'  Afternoon: this morning's line glows a clear gap
-    above his hair. Frame 1 is the gap."""
+    """0: 'Right now, you're shorter than you were this morning.'  Frame 1 is the news itself: close on the top of his
+    head, this morning's glowing line carried over his hair, a clear gap between them. The camera then pulls back
+    (start: the gap; end: his face and the 3:40 PM clock; reason: first what changed, then who and when)."""
     daylight(1.0, noon=0.9)
     clock(15, 40)
     h = H_MORNING - 0.85 * LOSS
     idle(t + 2, *STAND, h)
     arms(None, None)
-    human.morph(you, "look_up", 0.55 * ramp(t, t0 + 0.6, t0 + 1.4))
+    human.morph(you, "look_up", 0.55 * ramp(t, t0 + 0.9, t0 + 1.7))
     show_mark(M_MORN, crown(H_MORNING), 1.0)
     emitting(TEAL, 2.5 + 2.0 * (0.5 + 0.5 * math.sin(t * 5.0)) * (1 - ramp(t, 1.2, 2.0)))
-    put(L_WAKE, MX + 0.029, crown(H_MORNING) + 0.004, ramp(t, W("morning") - 0.2, W("morning") + 0.1))
+    # the morning level over his head: from behind his crown to the casing, at his head's depth
+    x0, x1 = STAND[0] - 0.13, MX - 0.035
+    LEVEL.hide_render = False
+    LEVEL.scale.x = (x1 - x0) / 0.30
+    LEVEL.location = ((x0 + x1) / 2, STAND[1] - 0.05, crown(H_MORNING))
+    put(L_WAKE, MX + 0.029, crown(H_MORNING) + 0.004, 1.0)
+    gap = Vector((STAND[0] + 0.02, STAND[1] - 0.05, crown(H_MORNING) - 0.012))
     c = Vector((MX - 0.08, POST_FRONT - 0.07, crown(H_MORNING) - 0.085))
-    a = (c + Vector((0.30, -0.98, 0.10)), c + Vector((0.01, 0, 0.02)), 44)    # whole head, the line and the whole clock
-    b = (c + Vector((0.24, -0.84, 0.09)), c + Vector((0.01, 0, 0.015)), 44)
-    drift(t, t0, t1, a, b, focus_pt=c + Vector((-0.03, 0.03, 0.03)), fstop=3.2)
+    tight = (gap + Vector((0.09, -0.42, 0.035)), gap + Vector((0.01, 0, -0.004)), 50)
+    wide = (c + Vector((0.30, -0.98, 0.10)), c + Vector((0.01, 0, 0.02)), 44)    # whole head, the line and the whole clock
+    f = smooth(ramp(t, t0 + 0.35, t1 - 0.15))
+    loc, tgt, lens = lerp(tight[0], wide[0], f), lerp(tight[1], wide[1], f), lerp(tight[2], wide[2], f)
+    camera(loc, tgt, lens, focus=(Vector(loc) - lerp(gap, c + Vector((-0.03, 0.03, 0.03)), f)).length, fstop=3.2)
     HANDHELD[0] = 0.5
 
 
@@ -1520,17 +1699,99 @@ def s_19mm(t, t0, t1):
     HANDHELD[0] = 0.35
 
 
+_PINCH = {}
+
+
+def pinch(t, alpha, x_tip):
+    """'Pinch your fingers that far apart.'  his right hand comes in from the doorway: index fingertip on this morning's
+    line, thumb tip on tonight's, 19 mm apart, the back of the hand to us (index on top, thumb below, like a real
+    hand turned sideways). Solved, not guessed: the wrist and the thumb are walked until both tips land."""
+    from mathutils import Quaternion
+    stand_at(MX + 0.40, STAND[1] - 0.14, H_NIGHT)
+    pose("idle_breathe", t)
+    alive(t)
+    bpy.context.view_layer.update()
+    for f in ("middle", "ring", "pinky"):                  # the other fingers fold away
+        for k, a in (("01", 62), ("02", 80), ("03", 50)):
+            pb = you.pose.bones[f"{f}_{k}_r"]
+            pb.rotation_mode = "XYZ"
+            pb.rotation_euler = (math.radians(a), 0, 0)
+    top = Vector((x_tip, POST_FRONT - 0.010, crown(H_MORNING)))
+    bot = Vector((x_tip, POST_FRONT - 0.010, crown(H_NIGHT)))
+    mw = you.matrix_world
+    c, tgt, pole = ik["hand_r"]
+    c.influence, c.use_rotation, c.orient_weight = 1.0, True, 1.0
+    # wanted hand frame: bone axis pointing left and a little up, back of the hand to the camera (palm to the wall)
+    bones = you.data.bones
+    ml = bones["hand_r"].matrix_local
+    yax = (ml.to_3x3() @ Vector((0, 1, 0))).normalized()
+    across = (bones["index_01_r"].head_local - bones["pinky_01_r"].head_local).normalized()
+    palm = yax.cross(across).normalized()                  # one of the two palm normals in rest space
+    rest_q = (mw.to_quaternion() @ ml.to_quaternion())
+    want_y = Vector((-1.0, 0.0, 0.30)).normalized()
+    want_palm = Vector((0.0, 1.0, 0.0))
+    rest_y_w = (mw.to_3x3().normalized() @ yax).normalized()
+    rest_p_w = (mw.to_3x3().normalized() @ palm).normalized()
+    q1 = rest_y_w.rotation_difference(want_y)
+    p1 = q1 @ rest_p_w
+    p1 = (p1 - want_y * p1.dot(want_y)).normalized()
+    wp = (want_palm - want_y * want_palm.dot(want_y)).normalized()
+    ang = math.atan2(p1.cross(wp).dot(want_y), p1.dot(wp))
+    q = Quaternion(want_y, ang) @ q1
+    tgt.rotation_mode = "QUATERNION"
+    tgt.rotation_quaternion = q @ rest_q
+    pole.location = mw @ (Vector((-0.2, -0.9, 0.9)) / K)
+    tgt.location = (top + bot) / 2 + Vector((0.13, -0.02, -0.03))
+    def fingers(ix, tx, tz):
+        for k, f in (("01", 1.0), ("02", 1.2), ("03", 0.8)):
+            pb = you.pose.bones[f"index_{k}_r"]
+            pb.rotation_mode = "XYZ"
+            pb.rotation_euler = (math.radians(ix * f), 0, 0)
+        for k, e in (("01", (tx, 0, tz)), ("02", (10, 0, 0)), ("03", (8, 0, 0))):
+            pb = you.pose.bones[f"thumb_{k}_r"]
+            pb.rotation_mode = "XYZ"
+            pb.rotation_euler = tuple(math.radians(v) for v in e)
+
+    def tips():
+        bpy.context.view_layer.update()
+        ye = you.evaluated_get(bpy.context.evaluated_depsgraph_get())     # the solved pose, not the rest pose
+        return ye.matrix_world @ ye.pose.bones["index_03_r"].tail, ye.matrix_world @ ye.pose.bones["thumb_03_r"].tail
+
+    if "best" not in _PINCH:      # the gap depends only on the finger angles: search once, keep the answer
+        best = None
+        for ix in (8, 20, 32, 44):
+            for tx in range(-10, 75, 10):
+                for tz in range(-20, 65, 10):
+                    fingers(ix, tx, tz)
+                    it, th = tips()
+                    if it.z <= th.z + 0.008:               # index above the thumb, like a real sideways pinch
+                        continue
+                    err = abs((it - th).length - 0.019) + 0.0004 * ix / 10
+                    if best is None or err < best[0]:
+                        best = (err, ix, tx, tz)
+        _PINCH["best"] = best[1:]
+        print("pinch fingers", best, flush=True)
+    fingers(*_PINCH["best"])
+    for _ in range(4):
+        it, th = tips()
+        tgt.location += (top + bot) / 2 - (it + th) / 2
+    bpy.context.view_layer.update()
+    # the hand slides in from the right as alpha goes 0 -> 1
+    tgt.location += Vector((0.25 * (1 - smooth(alpha)), 0, -0.10 * (1 - smooth(alpha))))
+
+
 def s_tape(t, t0, t1):
-    """6: 'Pinch your fingers that far apart.'  a real tape measure slides in."""
+    """6: 'Pinch your fingers that far apart.'  his hand comes in and pinches the gap between the two lines, the tape
+    beside it says 19 mm (start: the two lines; end: fingers spanning them; reason: the viewer copies the pinch)."""
     daylight(0)
     clock(22, 30)
-    idle(t, *ASIDE, H_NIGHT)
     marks_night()
     slide = ramp(t, t0, t0 + 0.6)
     tape(TX, crown(H_MORNING) + 0.08 * (1 - slide), slide)
     L_19.data.body = "19 mm"
     put(L_19, LX - 0.004, ZC - 0.008, ramp(t, t0 + 0.7, t0 + 0.9))
-    close(t, t0, t1, dx=-0.01, push=0.08)
+    pinch(t, ramp(t, W("fingers") - 0.25, W("fingers") + 0.35), MX + 0.004)
+    close(t, t0, t1, dx=0.004, push=0.08)
 
 
 def s_daytakes(t, t0, t1):
@@ -1626,7 +1887,7 @@ def s_squeeze(t, t0, t1):
     daylight(1.0)
     f = ramp(t, W("squeezes") - 0.1, W("squeezes") + 1.0)
     squeeze(f)
-    GUIDE.hide_render = f < 0.05
+    GUIDE.hide_render = True             # a thin line across the bone read as a glitch
     GUIDE.location = MACRO + Vector((0, -0.42, DISC_TOP - MACRO.z))
     drops(t, "out" if t > W("water") - 0.2 else None)
     _macro_cam(t, t0, t1, -10, 8, 2.2, 2.0, z=0.10)
@@ -1661,6 +1922,10 @@ def s_run_side(t, t0, t1):
     pose("run", t)
     alive(t)
     arms(None, None)
+    outfit("run")
+    loose_sleeves(0.35)
+    grip(-1, 0.55)                       # loose fists, like a runner, not open flapping palms
+    grip(1, 0.55)
     camera((x - 0.5, RUNY + 4.6, 1.15), (x + 0.25, RUNY, 1.05), 75, focus=4.65, fstop=1.6)
     HANDHELD[0] = 1.6
 
@@ -1675,6 +1940,10 @@ def s_run_front(t, t0, t1):
     pose("run", t)
     alive(t)
     arms(None, None)
+    outfit("run")
+    loose_sleeves(0.35)
+    grip(-1, 0.55)                       # loose fists, like a runner, not open flapping palms
+    grip(1, 0.55)
     camera((x + 7.5, RUNY + 0.9, 0.55), (x, RUNY - 0.4, 1.05), 85, focus=7.6, fstop=2.0)
     HANDHELD[0] = 1.4
 
@@ -1748,6 +2017,9 @@ def _float(t, h, dz=0.0):
 def s_space(t, t0, t1):
     """16: 'Astronauts get it worse: ...'  floating in the cupola, the Earth filling the windows behind him."""
     _space(t)
+    outfit("space")
+    shirt_free_of_thighs(True)
+    loose_sleeves(0.35)
     _float(t, H_MORNING)
     drift(t, t0, t1, (SPACE + Vector((0.50, -1.00, 0.45)), SPACE + Vector((0.02, 0.9, -0.02)), 19),
           (SPACE + Vector((0.40, -0.94, 0.42)), SPACE + Vector((0.03, 0.9, 0.0)), 20),
@@ -1758,6 +2030,9 @@ def s_space(t, t0, t1):
 def s_space_grow(t, t0, t1):
     """17: '... with no gravity squeezing their spines, they can grow about 3 percent taller in space.'"""
     _space(t)
+    outfit("space")
+    shirt_free_of_thighs(True)
+    loose_sleeves(0.35)
     g = ramp(t, W("grow") - 0.2, W("percent") + 0.3)
     h = H_MORNING * (1 + 0.03 * g)
     _float(t, h, dz=-0.30)    # drifted lower, clear of the ceiling, so the bars and the cupola read
@@ -1790,6 +2065,18 @@ def s_sleep(t, t0, t1):
     camera(loc, tgt, lens, focus=(Vector(loc) - Vector((B.BED_X, 1.9, 0.7))).length, fstop=4.0)
 
 
+
+def s_grow_back(t, t0, t1):
+    """18b: '... you'll quietly grow back.'  the promise, shown: the disc soaks its water back up and rises to full
+    height, the bones above lift with it (start: squeezed; end: full; reason: this is what happens tonight)."""
+    daylight(0)
+    f = 1 - smooth(ramp(t, t0 + 0.1, W("back") + 0.6))
+    squeeze(f)
+    drops(t, "in")
+    emitting(DISC, 1.5 + 4.0 * ramp(t, W("grow") - 0.1, W("grow") + 0.3) * (1 - ramp(t, W("back") + 0.4, W("back") + 1.0)))
+    _macro_cam(t, t0, t1, 22, 34, 2.35, 2.05, z=0.12)
+    MLIGHT.data.energy, MFILL.data.energy = 120, 110
+
 SHOTS = [
     (0.0, s_hook),
     (SENT[1][0] - 0.1, s_wake_head),
@@ -1816,6 +2103,7 @@ SHOTS = [
     (SENT[16][0] - 0.15, s_space),
     (SENT[17][0] - 0.02, s_space_grow),
     (SENT[18][0] - 0.2, s_sleep),
+    (W("you'll") + 0.2, s_grow_back),
 ]
 SHOTS = [(max(0.0, a), f) for a, f in SHOTS]
 CUTS = [a for a, _ in SHOTS[1:]]
