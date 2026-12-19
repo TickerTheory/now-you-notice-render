@@ -422,6 +422,10 @@ LINING = ghost_mat("lining", (1.0, 0.45, 0.50), 0.10, emit=0.3)
 
 def _tissue_mat(name):
     m = B.mat(name, (0.95, 0.42, 0.45), rough=0.35, emit=0.6, sss=0.3)
+    # Partly see-through, like the rest of the x-ray: the air behind the swollen lining must still show.
+    m.node_tree.nodes["Principled BSDF"].inputs["Alpha"].default_value = 0.55
+    if hasattr(m, "surface_render_method"):
+        m.surface_render_method = "BLENDED"
     return m
 
 
@@ -546,7 +550,7 @@ def _at(sx, u):
     return p, (pts[hi] - pts[lo]).normalized()
 
 
-AIR = {sx: B.mat(f"air {sx}", (0.05, 0.75, 1.0), emit=3.0) for sx in (+1, -1)}
+AIR = {sx: B.mat(f"air {sx}", (0.05, 0.75, 1.0), emit=4.0) for sx in (+1, -1)}
 bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=0.0008)
 _streak = bpy.context.object.data
 bpy.data.objects.remove(bpy.context.object)
@@ -567,15 +571,18 @@ for sx in (+1, -1):
         lst.append(o)
     PARTICLES[sx] = lst
 FLOW_CLOCK = {+1: 0.0, -1: 0.0}
+AIR_SPREAD = [1.0]   # wider streams for the head-on cross-section, where a thin stream is seen end-on as a dot
 
 
 def airflow(t, flow_l, flow_r, show=True):
-    """flow 0..1 per side (person's left = +x). The resting side keeps a trickle: it is only partly blocked."""
+    """flow 0..1 per side (person's left = +x). The resting side keeps a clearly visible, smaller flow: partly blocked."""
     for sx, f in ((+1, flow_l), (-1, flow_r)):
         f = min(max(f, 0.0), 1.0)
-        count = int(round(N_AIR * (0.14 + 0.86 * f)))
-        speed = 0.30 + 0.55 * f
-        emitting(AIR[sx], 1.5 + 3.5 * f)
+        # "Partly blocked" must read as a real, smaller flow, not a trickle that looks shut: the resting side keeps
+        # about half the streams at two-thirds of the speed, so OPEN > PARTLY is clear but both visibly carry air.
+        count = int(round(N_AIR * (0.45 + 0.55 * f)))
+        speed = 0.42 + 0.43 * f
+        emitting(AIR[sx], 3.0 + 2.0 * f)
         for i, o in enumerate(PARTICLES[sx]):
             vis = show and i < count
             o.hide_render = not vis
@@ -584,12 +591,12 @@ def airflow(t, flow_l, flow_r, show=True):
             u = (o["phase"] + t * speed) % 1.0
             p, d = _at(sx, u)
             jx, jz = o["jit"]
-            spread = 0.0016 + 0.0012 * f
+            spread = (0.0016 + 0.0012 * f) * AIR_SPREAD[0]
             o.location = p + Vector((jx * spread * 0.6, 0, jz * spread))
             o.rotation_quaternion = d.to_track_quat("Z", "Y")
             fade = min(u / 0.06, (1 - u) / 0.25, 1.0)
-            sz = o["size"] * (0.55 + 0.45 * f) * max(fade, 0.05)
-            o.scale = (sz, sz, sz * (2.2 + 2.5 * f))
+            sz = o["size"] * (0.75 + 0.25 * f) * max(fade, 0.05)
+            o.scale = (sz, sz, sz * (3.0 + 1.7 * f))
 
 
 def swell(sx, amount, flush=0.0):
@@ -1271,6 +1278,9 @@ def curl(side, amount):
         pb.rotation_euler = (math.radians(a * amount), 0, 0)
 
 
+PRESS_IN, PRESS_BACK, PRESS_POLE = 0.60, 0.55, (0.45, -1.00, 0.90)
+
+
 def press(side, f, relaxed_start=False):
     """Bring one hand up so the index fingertip presses that nostril shut (f: 0 hand down .. 1 pressing)."""
     sfx = "_r" if side < 0 else "_l"
@@ -1281,20 +1291,22 @@ def press(side, f, relaxed_start=False):
     tip0 = mw @ bones["index_03" + sfx].tail_local
     reach = tip0 - wrist0
     tip = mw @ (Vector((side * 0.020, -0.152, 1.632)) / K)
-    want = mw.to_3x3().normalized() @ Vector((-side * 0.18, 0.05, 1.0)).normalized()
+    # The finger comes to the nostril from the side and a little in front, so the wrist sits out and forward and the
+    # forearm runs down and away in front of the chest (a straight-up finger hung the forearm through his chest).
+    want = mw.to_3x3().normalized() @ Vector((-side * PRESS_IN, PRESS_BACK, 1.0)).normalized()
     rq = reach.normalized().rotation_difference(want)
     rest_rot = (mw @ bones["hand" + sfx].matrix_local).to_quaternion()
     down = mw @ (Vector((side * 0.21, -0.03, 0.85)) / K)
-    wrist = down.lerp(tip - rq @ reach, f) + mw.to_3x3().normalized() @ Vector((0, -0.07, 0.02)) * math.sin(math.pi * f)
+    wrist = down.lerp(tip - rq @ reach, f) + mw.to_3x3().normalized() @ Vector((side * 0.05, -0.24, 0.0)) * math.sin(math.pi * f)
     c.influence = 1.0
     c.use_rotation = f > 0.0
     c.orient_weight = max(f, 0.001)
     tgt.location = wrist
     tgt.rotation_mode = "QUATERNION"
     tgt.rotation_quaternion = rq @ rest_rot
-    pole_press = Vector((side * 0.45, -0.55, 0.95))
-    if relaxed_start:   # while the hand still hangs at his side, the elbow hangs too (no sleeve bunched up by a raised elbow)
-        pole_press = Vector((side * 0.9, 0.3, 1.2)).lerp(pole_press, smooth(min(1.0, f * 2.5)))
+    pole_press = Vector(PRESS_POLE) * Vector((side, 1, 1))
+    # The elbow rises with the hand, never ahead of it (a raised elbow over a low hand is a 'chicken wing').
+    pole_press = Vector((side * 0.9, 0.3, 1.2)).lerp(pole_press, smooth(min(1.0, f * (1.6 if relaxed_start else 2.2))))
     pole.location = mw @ (pole_press / K)
     curl(side, f)
     if f > 0.0:          # the solver trades a little reach for the hand's angle: walk the wrist until the tip lands
@@ -1374,6 +1386,7 @@ def s_swell(t, t0, t1):
         flush = max(flush, math.exp(-((t - beat) / 0.16) ** 2))
     swell(-1, 0.15 + 0.85 * f, flush)
     swell(+1, 0.0)
+    AIR_SPREAD[0] = 2.8
     airflow(t, 1.0, 1.0 - 0.86 * f)
     tag(TAG_BLOCK, nose_world((-0.006, -0.060, 1.590)), ramp(t, W("partly") - 0.1, W("partly") + 0.25), 0.0032 * NOSE_S, k=1.5)
     slice_cam(t, t0, t1)
@@ -1610,6 +1623,7 @@ CUTS = [a for a, _ in SHOTS[1:]]
 
 
 def frame(t):
+    AIR_SPREAD[0] = 1.0
     hide_all()
     for i, (t0, fn) in enumerate(SHOTS):
         t1 = SHOTS[i + 1][0] if i + 1 < len(SHOTS) else END
