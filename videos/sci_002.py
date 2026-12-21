@@ -2162,6 +2162,16 @@ except Exception as e:      # an older Blender: render without the glow
     print("no glow:", e, flush=True)
 os.makedirs(OUT, exist_ok=True)
 
+# --style paint (or STYLE=paint): the painted look, same scenes and animation (lib/paint.py)
+if (opt("--style") or os.environ.get("STYLE", "")) == "paint":
+    import paint  # noqa: E402
+    paint.apply(S, you)
+    _frame_plain = frame
+
+    def frame(t):   # noqa: F811
+        _frame_plain(t)
+        paint.proportions(you)
+
 # Motion blur: each frame is the average of several moments inside a half-frame shutter, never across a cut.
 SUBS = 1 if DRAFT else int(os.environ.get("MBLUR", 2))
 if SUBS > 1:

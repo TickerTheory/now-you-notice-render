@@ -1316,12 +1316,12 @@ def press(side, f, relaxed_start=False):
             tgt.location += (tip - got) * smooth(f)
 
 
-def s_press(t, t0, t1, side, press_at=None):
+def s_press(t, t0, t1, side, press_at=None, where=None, heading=-8.0):
     """1/2: 'Press one side shut and sniff.' 'Then switch.'  in the bedroom, morning."""
     daylight(1.0)
     alive(t)
     clock(7, 10)
-    stand_at(*STAND, heading=math.radians(-8))
+    stand_at(*(where or STAND), heading=math.radians(heading))
     pose(None)
     you.location.z = 0.003 * math.sin(t * 1.6)
     bpy.context.view_layer.update()
@@ -1344,11 +1344,61 @@ def s_press(t, t0, t1, side, press_at=None):
 
 
 def s_press_r(t, t0, t1):
-    s_press(t, t0, t1, -1)
+    (s_press_pov if POV else s_press)(t, t0, t1, -1)
 
 
 def s_press_l(t, t0, t1):
-    s_press(t, t0, t1, +1)
+    (s_press_pov if POV else s_press)(t, t0, t1, +1)
+
+
+# ------------------------------------------------------------------------------------------------- first person (--pov)
+POV = "--pov" in args or os.environ.get("POV", "") == "1"
+_HEAD_BONE = you.data.bones["head"]
+_EYES = next(o for o in you.children if o.name.endswith("Eyes"))
+bpy.context.view_layer.update()
+_eb = [_EYES.matrix_world @ Vector(c) for c in _EYES.bound_box]
+_EYE_ARM = you.matrix_world.inverted() @ (sum(_eb, Vector()) / 8.0)
+POV_HIDE = [o for o in you.children if o.type == "MESH" and any(
+    k in o.name for k in ("Hair", "Eyebrows", "Eyelashes", "Eyes", "Teeth", "Tongue"))]
+POV_SHOWN = {o.name: o.hide_render for o in POV_HIDE}
+
+
+def pov_cam(t, pitch=-24.0, yaw=0.0, lens=18.0, focus=None):
+    """The camera is the viewer's own eyes: it sits where his eyes are and turns with his head."""
+    bpy.context.view_layer.update()
+    pb = you.pose.bones["head"]
+    rel = pb.matrix @ _HEAD_BONE.matrix_local.inverted()
+    eye = you.matrix_world @ (rel @ _EYE_ARM)
+    rot = you.matrix_world.to_3x3().normalized() @ rel.to_3x3().normalized()
+    fwd = rot @ Vector((0, -1, 0))
+    side = rot @ Vector((1, 0, 0))
+    d = Matrix.Rotation(-math.radians(pitch), 3, side) @ Matrix.Rotation(math.radians(yaw), 3, Vector((0, 0, 1))) @ fwd
+    camera(eye + fwd * 0.012, eye + d, lens, focus=focus, fstop=2.2)
+    CAM_DATA.clip_start = 0.03
+    for o in POV_HIDE:
+        o.hide_render = True
+
+
+POV_STAND = (-0.55, 0.85)     # middle of the room, facing the window wall (the room has no fourth wall behind him)
+
+
+_BODY_M = next(o for o in you.children if o.name.endswith("Body"))
+_HEADVG = _BODY_M.vertex_groups.get("head")
+POV_MASK = None
+if _HEADVG is not None:      # in first person the inside of his own head would fill the bottom of the frame
+    POV_MASK = _BODY_M.modifiers.new("pov: no head", "MASK")
+    POV_MASK.vertex_group, POV_MASK.invert_vertex_group, POV_MASK.threshold = "head", True, 0.5
+    POV_MASK.show_render = POV_MASK.show_viewport = False
+
+
+def s_press_pov(t, t0, t1, side, press_at=None):
+    """1/2 in first person: the viewer's own hand comes up and the index finger closes one nostril."""
+    s_press(t, t0, t1, side, press_at, where=POV_STAND, heading=180.0 - 22.0)
+    if POV_MASK is not None:
+        POV_MASK.show_render = True
+    f = ramp(t, t0, t0 + 0.6)
+    pov_cam(t, pitch=lerp(-10.0, -34.0, f), yaw=side * 6.0, lens=17, focus=lerp(1.5, 0.11, f))
+    CAM_DATA.dof.aperture_fstop = 6.0
 
 
 def s_feel(t, t0, t1):
@@ -1625,6 +1675,11 @@ CUTS = [a for a, _ in SHOTS[1:]]
 def frame(t):
     AIR_SPREAD[0] = 1.0
     hide_all()
+    for o in POV_HIDE:
+        o.hide_render = POV_SHOWN[o.name]
+    if POV_MASK is not None:
+        POV_MASK.show_render = False
+    CAM_DATA.clip_start = 0.005
     for i, (t0, fn) in enumerate(SHOTS):
         t1 = SHOTS[i + 1][0] if i + 1 < len(SHOTS) else END
         if t < t1 or i == len(SHOTS) - 1:
