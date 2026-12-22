@@ -2150,6 +2150,14 @@ def frame(t):
             return
 
 
+if "--check" in args:   # frame-by-frame motion audit (joints, skin passing through, jolts); no rendering
+    import motioncheck  # noqa: E402
+    if opt("--inspect"):   # grey close-ups of the character alone at these times
+        motioncheck.inspect(you, frame, [float(x) for x in opt("--inspect").split(",")], OUT)
+    else:
+        motioncheck.run(you, frame, END, float(opt("--fps", "15")), [a for a, _ in SHOTS] + list(CUTS), OUT)
+    sys.exit(0)
+
 if "--cues" in args:   # print shot start times for the sound mix, then stop
     print(json.dumps({"cuts": [round(c, 3) for c in CUTS],
                       "shots": [(round(a, 3), f.__name__) for a, f in SHOTS]}))

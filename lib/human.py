@@ -89,6 +89,7 @@ def hide_under(arm, cloth="tshirt", reach=0.08, edge=0.035, arm_edge=0.075):
         kd.insert(gverts[i], i)
     kd.balance()
     arm_groups = {g.index for g in body.vertex_groups if "upperarm" in g.name.lower()}
+    shoulders = [arm.matrix_world @ arm.data.bones[b].head_local for b in ("upperarm_l", "upperarm_r") if b in arm.data.bones]
     hide = []
     for v in body.data.vertices:
         w = bm @ v.co
@@ -96,6 +97,8 @@ def hide_under(arm, cloth="tshirt", reach=0.08, edge=0.035, arm_edge=0.075):
         if loc is None:
             continue
         on_arm = sum(g.weight for g in v.groups if g.group in arm_groups) > 0.5
+        if on_arm and shoulders and min((w - s).length for s in shoulders) > 0.13:
+            continue   # past the sleeve: hiding it left a small hole above the elbow (the 'dark mark')
         if rim and kd.find(w)[2] < (arm_edge if on_arm else edge):   # sleeves ride up when the arms lift: keep more skin
             continue
         if (w - loc).dot(nrm) < 0.004:             # behind (inside) the cloth surface

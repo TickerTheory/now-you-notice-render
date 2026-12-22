@@ -1290,6 +1290,9 @@ def curl(side, amount):
 PRESS_IN, PRESS_BACK, PRESS_POLE = 0.60, 0.55, (0.45, -1.00, 0.90)
 
 
+_PRESS_FIX = {}
+
+
 def press(side, f, relaxed_start=False):
     """Bring one hand up so the index fingertip presses that nostril shut (f: 0 hand down .. 1 pressing)."""
     sfx = "_r" if side < 0 else "_l"
@@ -1308,8 +1311,11 @@ def press(side, f, relaxed_start=False):
     down = mw @ (Vector((side * 0.21, -0.03, 0.85)) / K)
     wrist = down.lerp(tip - rq @ reach, f) + mw.to_3x3().normalized() @ Vector((side * 0.05, -0.24, 0.0)) * math.sin(math.pi * f)
     c.influence = 1.0
-    c.use_rotation = f > 0.0
-    c.orient_weight = max(f, 0.001)
+    # the wrist keeps its natural angle on the way up and only turns the finger to the nostril near the face
+    # (turning it from the start folded the wrist back into his hip for a few frames)
+    turn = smooth(min(1.0, max(0.0, (f - 0.4) / 0.6)))
+    c.use_rotation = turn > 0.0
+    c.orient_weight = max(turn, 0.001)
     tgt.location = wrist
     tgt.rotation_mode = "QUATERNION"
     tgt.rotation_quaternion = rq @ rest_rot
@@ -1318,11 +1324,23 @@ def press(side, f, relaxed_start=False):
     pole_press = Vector((side * 0.9, 0.3, 1.2)).lerp(pole_press, smooth(min(1.0, f * (1.6 if relaxed_start else 2.2))))
     pole.location = mw @ (pole_press / K)
     curl(side, f)
-    if f > 0.0:          # the solver trades a little reach for the hand's angle: walk the wrist until the tip lands
-        for _ in range(4):
-            bpy.context.view_layer.update()
-            got = mw @ you.pose.bones["index_03" + sfx].tail
-            tgt.location += (tip - got) * smooth(f)
+    # The solver trades a little reach for the hand's angle, so the wrist needs a small nudge for the tip to land.
+    # Measure that nudge once in the final pose, then add it evenly over the lift (no jump, no short cut through him).
+    key = (side, tuple(round(x, 3) for x in mw.translation), round(mw.to_euler().z, 3))
+    if f >= 1.0 or key in _PRESS_FIX:
+        if key not in _PRESS_FIX:
+            base = tgt.location.copy()
+            for _ in range(4):
+                bpy.context.view_layer.update()
+                got = mw @ you.pose.bones["index_03" + sfx].tail
+                tgt.location += (tip - got)
+            _PRESS_FIX[key] = mw.inverted().to_3x3() @ (tgt.location - base)
+            tgt.location = base
+        tgt.location += mw.to_3x3() @ _PRESS_FIX[key] * smooth(f)
+    elif f > 0.0:
+        press(side, 1.0, relaxed_start)          # measure the nudge in the final pose, then pose this moment again
+        press(side, f, relaxed_start)
+        return
 
 
 def s_press(t, t0, t1, side, press_at=None, where=None, heading=-8.0):
@@ -1336,7 +1354,7 @@ def s_press(t, t0, t1, side, press_at=None, where=None, heading=-8.0):
     bpy.context.view_layer.update()
     arms(None, None)
     pa = t0 + 0.05 if press_at is None else press_at
-    press(side, ramp(t, pa, pa + 0.55), relaxed_start=press_at is not None)
+    press(side, ramp(t, pa, pa + 0.8), relaxed_start=press_at is not None)   # about 0.8 s, a natural lift
     other = -side
     sfx = "_r" if other < 0 else "_l"
     c, tgt, pole = ik["hand" + sfx]
@@ -2031,6 +2049,14 @@ def keep_tags_in_frame(margin=0.06):
         if not moved:
             return
 
+
+if "--check" in args:   # frame-by-frame motion audit (joints, skin passing through, jolts); no rendering
+    import motioncheck  # noqa: E402
+    if opt("--inspect"):   # grey close-ups of the character alone at these times
+        motioncheck.inspect(you, frame, [float(x) for x in opt("--inspect").split(",")], OUT)
+    else:
+        motioncheck.run(you, frame, END, float(opt("--fps", "15")), [a for a, _ in SHOTS] + list(CUTS), OUT)
+    sys.exit(0)
 
 if "--cues" in args:
     print(json.dumps({"cuts": [round(c, 3) for c in CUTS],
