@@ -25,6 +25,8 @@ from mathutils import Matrix, Vector  # noqa: E402
 
 import bedroom as B  # noqa: E402  (builds the room)
 import human  # noqa: E402
+import life  # noqa: E402  (breathing, weight shift, head, the body joining arm moves, expressions)
+import look as LOOK  # noqa: E402  (shared colour grade and camera move)
 
 WORDS = json.load(open(os.path.join(HERE, "..", "audio", "sci-001-words.json")))
 SENT = []
@@ -121,6 +123,8 @@ def ghost_mat(name, color, alpha, emit=0.0):
 # ------------------------------------------------------------------------------------------------- the person
 H = 1.780
 you = human.person(name="you", shirt=(0.16, 0.36, 0.78), pants=(0.32, 0.34, 0.42))
+life.add_expressions(you)
+LIFE = {"amount": 1.0, "head": 1.0}
 
 
 def _hide_mouth_inside():
@@ -1129,7 +1133,11 @@ def handheld(t, amount):
                           @ Matrix.Rotation(rx * amount, 4, "X") @ Matrix.Rotation(ry * amount, 4, "Z")).to_euler()
 
 
+CAM_TARGET = [None]
+
+
 def camera(loc, target, lens, focus=None, fstop=4.0):
+    CAM_TARGET[0] = Vector(target)
     CAM.location = Vector(loc)
     look(CAM, target)
     CAM_DATA.lens = lens
@@ -1219,6 +1227,7 @@ def lab(t, sway=True):
     xray(1.0, 0.75)
     show_nose(True)
     HANDHELD[0] = 0.5
+    LIFE["head"] = 0.4         # the labels and the camera aim are placed on the nose: keep the head calm here
     bpy.context.view_layer.update()
     return nose_world((0, -0.116, 1.553)), nose_world((0, -0.060, 1.570))
 
@@ -1645,6 +1654,290 @@ def s_end(t, t0, t1):
     head_cam(t, t0, END, 6, -6, 0.26, 0.46, 0.01, 0.05, lens=50, aim=(0, -0.07, 1.575))
 
 
+# ------------------------------------------------------------------------------------------------- facts in the 3D scene (owner, Dec 22)
+# No flat chart cards: every number and idea is shown with real things in a real space.
+NEW_LIGHTS = []
+
+# -- "Total airflow usually stays fairly steady": both passages join behind the nose and go down the throat as one
+# stream. The two sides keep trading; the joined stream below never changes.
+THROAT_PTS = [(0.0, -0.030, 1.568), (0.0, -0.022, 1.556), (0.0, -0.017, 1.535), (0.0, -0.017, 1.510),
+              (0.0, -0.019, 1.485), (0.0, -0.021, 1.460)]
+THROAT = _dense(THROAT_PTS, 180)
+AIR_T = B.mat("air total", (0.75, 0.95, 1.0), emit=4.5)
+THROAT_P = []
+for i in range(110):
+    me = _streak.copy()
+    me.materials.append(AIR_T)
+    o = bpy.data.objects.new(f"air total {i}", me)
+    bpy.context.collection.objects.link(o)
+    o.parent = ROOT
+    o.rotation_mode = "QUATERNION"
+    o["phase"] = (i * 0.618034) % 1.0
+    o["jit"] = (random.uniform(-1, 1), random.uniform(-1, 1))
+    o.hide_render = True
+    THROAT_P.append(o)
+
+
+def throat_air(t, show=True):
+    pts, acc = THROAT
+    for o in THROAT_P:
+        o.hide_render = not show
+        if not show:
+            continue
+        u = (o["phase"] + t * 0.55) % 1.0
+        i = min(int(u * (len(pts) - 1)), len(pts) - 2)
+        p = pts[i].lerp(pts[i + 1], u * (len(pts) - 1) - i)
+        d = (pts[i + 1] - pts[i]).normalized()
+        jx, jz = o["jit"]
+        o.location = p + Vector((jx * 0.0028, jz * 0.0016, 0))
+        o.rotation_quaternion = d.to_track_quat("Z", "Y")
+        fade = min(u / 0.08, (1 - u) / 0.2, 1.0)
+        sz = 1.25 * max(fade, 0.05)
+        o.scale = (sz, sz, sz * 4.0)
+
+
+TAG_TOTAL = label("TOTAL: STEADY", LBL_W)
+TAG_HOURS = label("ABOUT 2 HOURS, BUT IT VARIES", LBL_W)
+TAG_TWICE = label("SHIFTS RUN ABOUT TWICE AS LONG", LBL_W)
+TAG_ASLEEP = label("ASLEEP", LBL_DIM)
+TAG_REST2 = label("REST?", LBL_TEAL)
+LBL_GOLD = B.mat("label gold", (1.0, 0.80, 0.30), emit=4.0)
+TAG_GERM = label("GERM DEFENSE?", LBL_GOLD)
+TAG_SMELL = label("BETTER SMELL?", LBL_RED)
+LBL_STAMP = B.mat("label stamp", (1.0, 0.12, 0.12), emit=6.0)
+TAG_UNPROVEN = label("UNPROVEN", LBL_STAMP)
+TAGS += [TAG_TOTAL, TAG_HOURS, TAG_TWICE, TAG_ASLEEP, TAG_REST2, TAG_GERM, TAG_SMELL, TAG_UNPROVEN]
+
+
+def s_chart3d(t, t0, t1):
+    """9: 'Total airflow usually stays fairly steady, so you rarely notice the handoff.'"""
+    lab(t, sway=False)
+    LIFE["head"] = 0.3
+    xray(1.0, 0.45)
+    ol = 0.5 + 0.5 * math.cos(2 * math.pi * (t - t0) / 2.7)
+    nose_state(t, ol)
+    nose_tags(ol, 1.0 - min(1.0, 3.5 * ol * (1 - ol)) * 0.95, spread=0.050, k=1.9)
+    throat_air(t, True)
+    tag(TAG_TOTAL, nose_world((0.0, -0.065, 1.442)), ramp(t, W("total") - 0.1, W("total") + 0.25), 0.0068 * NOSE_S, k=1.8)
+    head_cam(t, t0, t1, 24, 34, 0.38, 0.35, -0.015, -0.02, lens=50, aim=(0, -0.060, 1.515))
+
+
+# -- "A 1977 study found a clear cycle in 72 percent of people": a crowd of 100 on a floor; 72 light up.
+CROWD = Vector((200.0, 0.0, 0.0))
+FLOOR_M = B.mat("crowd floor", (0.015, 0.02, 0.035), rough=0.22)
+bobj(B.box(CROWD + Vector((0, 0.8, -0.01)), (9, 9, 0.02), FLOOR_M, 0, "crowd floor"))
+PERSON_DIM = B.mat("crowd person", (0.30, 0.33, 0.40), rough=0.45, emit=0.15)
+CROWD_FIG = []
+random.seed(21)
+for k in range(100):
+    i, j = k % 10, k // 10
+    x = -1.0 + i * 0.222 + random.uniform(-0.03, 0.03)
+    y = j * 0.24 + random.uniform(-0.03, 0.03)
+    s = random.uniform(0.92, 1.08)
+    bd = bobj(B.cyl(CROWD + Vector((x, y, 0.12 * s)), 0.055 * s, 0.24 * s, PERSON_DIM, bevel=0.04, verts=20))
+    hd = bobj(B.ball(CROWD + Vector((x, y, 0.29 * s)), 0.045 * s, PERSON_DIM))
+    CROWD_FIG.append((bd, hd))
+_corder = list(range(100))
+random.shuffle(_corder)
+CR_NUM = bobj(B.text("0%", CROWD + Vector((0, 2.75, 0.80)), 0.75, TEAL_M))
+CR_NUM.data.extrude = 0.05
+CR_T = bobj(B.text("1977 STUDY", CROWD + Vector((0, 2.75, 1.45)), 0.22, WHITE_M))
+CR_SUB = bobj(B.text("HAD A CLEAR CYCLE", CROWD + Vector((0, 2.75, 0.22)), 0.16, WHITE_M))
+CR_KEY = lab_light("AREA", 260, (0.85, 0.9, 1.0), CROWD + Vector((0.8, -0.6, 3.2)), CROWD + Vector((0, 1.0, 0)), size=3.0)
+CR_RIM = lab_light("AREA", 120, (0.4, 0.7, 1.0), CROWD + Vector((-1.5, 3.8, 2.0)), CROWD + Vector((0, 1.0, 0.2)), size=2.0)
+NEW_LIGHTS += [CR_KEY, CR_RIM]
+
+
+def s_crowd(t, t0, t1):
+    """11: 'A 1977 study found a clear cycle in 72 percent of people.'"""
+    lab_world()
+    CR_KEY.hide_render = CR_RIM.hide_render = False
+    HANDHELD[0] = 0.6
+    f = lin(t, W("clear") - 0.1, W("people") + 0.2)
+    n = int(round(72 * smooth(f)))
+    lit = set(_corder[:n])
+    for k, (bd, hd) in enumerate(CROWD_FIG):
+        a = pop(t, t0 + 0.012 * (k % 10) + 0.03 * (k // 10), 0.3)
+        for o in (bd, hd):
+            o.hide_render = a < 0.05
+            o.scale = (1, 1, max(a, 0.001)) if o is bd else (a, a, a)
+            o.data.materials[0] = TEAL_M if k in lit else PERSON_DIM
+    CR_NUM.data.body = f"{n}%"
+    CR_NUM.hide_render = CR_T.hide_render = False
+    CR_SUB.hide_render = t < W("people") - 0.2
+    g = lin(t, t0, t1)
+    c = CROWD + Vector((0, 1.3, 0.55))
+    camera(c + Vector((0.9 - 1.3 * g, -3.3 + 0.5 * g, 1.55 - 0.35 * g)), c + Vector((0, 0, 0.05 * g)), 32,
+           focus=4.0, fstop=8)
+
+
+# -- "Doctors first described it back in 1895": an old journal open on a desk under a lamp.
+DESK = Vector((240.0, 0.0, 0.0))
+DESK_WOOD = B.mat("old desk", (0.30, 0.16, 0.08), rough=0.45, coat=0.3)
+detail(DESK_WOOD, 300, 0.08)
+COVER_M = B.mat("book cover", (0.35, 0.06, 0.05), rough=0.6)
+detail(PAGE_M, 900, 0.05)
+bobj(B.box(DESK + Vector((0, 0.2, 0.725)), (1.6, 0.9, 0.05), DESK_WOOD, 0.01, "desk top"))
+bobj(B.box(DESK + Vector((0, 0.8, 1.2)), (3, 0.05, 1.6), B.mat("study wall", (0.10, 0.08, 0.07), rough=0.9), 0, "study wall"))
+BOOK_PARTS3 = []
+for side, ang in ((-1, 7), (1, -7)):
+    BOOK_PARTS3.append(bobj(B.box(DESK + Vector((side * 0.118, 0.12, 0.758)), (0.25, 0.33, 0.012), COVER_M, 0.004, "cover",
+                                  rot=(0, math.radians(ang), 0))))
+    BOOK_PARTS3.append(bobj(B.box(DESK + Vector((side * 0.112, 0.12, 0.772)), (0.225, 0.31, 0.016), PAGE_M, 0.003, "pages",
+                                  rot=(0, math.radians(ang), 0))))
+RP = DESK + Vector((0.112, 0.12, 0.781))           # right page surface
+BK_YEAR = bobj(B.text("1895", RP + Vector((0, 0.065, 0.0016)), 0.07, INK_M, rot=(0, -7, 0)))
+BK_T = bobj(B.text("THE NASAL CYCLE", RP + Vector((0, 0.018, 0.0016)), 0.017, INK_M, rot=(0, -7, 0)))
+for o in (BK_YEAR, BK_T):
+    o.data.extrude = 0.0
+    o.visible_shadow = False         # printed on the page: no raised letters casting a second, ghost number
+for side, y0, n in ((-1, 0.25, 9), (1, 0.10, 5)):     # handwriting lines; the right page has the title above them
+    for k in range(n):
+        w = 0.17 if k % 4 != 3 else 0.10
+        bobj(B.box(DESK + Vector((side * 0.112, y0 - k * 0.022, 0.7825)), (w, 0.004, 0.0012), INK_M, 0, "ink line",
+                   rot=(0, math.radians(-7 * side), 0)))
+INKWELL = bobj(B.cyl(DESK + Vector((0.36, 0.30, 0.78)), 0.03, 0.06, B.mat("inkwell", (0.02, 0.03, 0.05), rough=0.1, coat=1), verts=32))
+PEN = bobj(B.cyl(DESK + Vector((0.30, 0.02, 0.757)), 0.0045, 0.17, B.mat("pen", (0.08, 0.06, 0.05), rough=0.3),
+                 rot=(math.radians(90), 0, math.radians(35)), verts=16))
+BULB_M = B.mat("desk bulb", (1.0, 0.75, 0.40), emit=20.0)
+bobj(B.ball(DESK + Vector((-0.42, 0.42, 1.12)), 0.03, BULB_M))
+bobj(B.cyl(DESK + Vector((-0.42, 0.42, 0.93)), 0.008, 0.38, B.METAL, verts=16))
+bobj(B.cyl(DESK + Vector((-0.42, 0.42, 0.755)), 0.07, 0.015, B.METAL, verts=32))
+DESK_LAMP = lab_light("POINT", 35, (1.0, 0.68, 0.38), DESK + Vector((-0.40, 0.38, 1.08)), DESK, 0.05)
+DESK_FILL = lab_light("AREA", 6, (0.5, 0.65, 1.0), DESK + Vector((0.6, -0.8, 1.4)), DESK + Vector((0, 0.1, 0.78)), 1.0)
+NEW_LIGHTS += [DESK_LAMP, DESK_FILL]
+TAG_FIRST = bobj(B.text("FIRST DESCRIBED", RP + Vector((-0.11, 0.30, 0.16)), 0.030, GOLD_M))
+TAG_FIRST.data.extrude = 0.002
+
+
+def s_journal(t, t0, t1):
+    """12: 'Doctors first described it back in 1895.'"""
+    lab_world()
+    DESK_LAMP.hide_render = DESK_FILL.hide_render = False
+    DESK_LAMP.data.energy = 35 * (1 + 0.03 * math.sin(t * 13) * math.sin(t * 7.1))   # a little warm flicker
+    HANDHELD[0] = 0.8
+    for o in BOARD_OBJS:
+        if o.location.x > DESK.x - 5:
+            o.hide_render = False
+    TAG_FIRST.hide_render = t < W("first") - 0.05
+    TAG_FIRST.rotation_euler = (math.radians(90), 0, 0)
+    g = lin(t, t0, t1)
+    c = RP + Vector((-0.05, 0.08, 0.0))
+    camera(c + Vector((0.20 - 0.16 * g, -0.62 + 0.14 * g, 0.40 - 0.08 * g)), c + Vector((0, 0.02, 0.04)), 40,
+           focus=(Vector((0.2, -0.6, 0.4))).length * (1 - 0.2 * g), fstop=2.8)
+
+
+# -- "though it varies a lot": the sides swap at uneven times.
+SWAPS = [0.0, 0.16, 0.30, 0.68, 0.80]             # fractions of the shot: uneven gaps
+
+
+def s_varies(t, t0, t1):
+    lab(t, sway=False)
+    LIFE["head"] = 0.3
+    f = lin(t, t0, t1)
+    state = ol = 1.0
+    for s in SWAPS[1:]:
+        d = smooth(min(max((f - s) / 0.07, 0.0), 1.0))
+        if d <= 0:
+            break
+        ol = state + (1 - 2 * state) * d
+        if d >= 1:
+            state = 1 - state
+    nose_state(t, ol)
+    nose_tags(ol, 1.0 - min(1.0, 3.5 * ol * (1 - ol)) * 0.95, spread=0.034, k=1.3)
+    tag(TAG_HOURS, nose_world((0.0, -0.110, 1.600)), ramp(t, t0 + 0.05, t0 + 0.35), 0.0050 * NOSE_S, k=1.2)
+    head_cam(t, t0, t1, -6, 6, 0.33, 0.30, 0.02, 0.02, lens=50, aim=(0, -0.085, 1.570))
+
+
+# -- "Asleep, one study found the shifts run about twice as long": in bed, an x-ray glow on the sleeping face; the
+# clock runs on through the night and the sides swap only once, slowly.
+def s_asleep3d(t, t0, t1):
+    daylight(0)
+    clock_between(t, t0, t1, (1, 20), (5, 20))      # the bedside clock runs on through the night
+    asleep()
+    SLEEP_DUVET.hide_render = False
+    for o in ROOM_DUVET:
+        o.hide_render = True
+    bpy.context.view_layer.update()
+    head = Vector((B.BED_X, 2.02, 0.70))
+    clk = Vector((B.NX + 0.10, 2.13, 0.70))
+    tgt = head.lerp(clk, 0.35)
+    tag(TAG_ASLEEP, tgt + Vector((0.05, -0.10, 0.36)), ramp(t, t0 + 0.1, t0 + 0.4), 0.050, k=1.0)
+    tag(TAG_TWICE, tgt + Vector((0.05, -0.10, 0.27)), ramp(t, W("twice") - 0.2, W("twice") + 0.15), 0.036, k=1.0)
+    g = lin(t, t0, t1)
+    camera(tgt + Vector((0.45 - 0.06 * g, -0.62 + 0.08 * g, 0.98 - 0.05 * g)), tgt + Vector((0, 0, 0.02)), 30,
+           focus=(Vector((0.45, -0.62, 0.98))).length, fstop=4.0)     # high enough to clear the duvet
+
+
+# -- "Rest, germ defense, better smell: all unproven guesses": each guess acted out in the nose, then a stamp.
+GERM_M = B.mat("germ", (0.45, 0.95, 0.25), emit=3.0)
+GERMS = []
+random.seed(31)
+for k in range(9):
+    g = B.ball((0, 0, 0), 0.0016, GERM_M)
+    g.parent = ROOT
+    g["off"] = (random.uniform(-1, 1), random.uniform(-1, 1), random.uniform(-1, 1))
+    g["d"] = random.uniform(0, 0.35)
+    g.hide_render = True
+    GERMS.append(g)
+SCENT_M = B.mat("scent", (1.0, 0.45, 0.80), emit=5.0)
+SCENT = []
+for k in range(14):
+    s = B.ball((0, 0, 0), 0.0017, SCENT_M)
+    s.parent = ROOT
+    s["ph"] = (k * 0.618) % 1.0
+    s["j"] = (random.uniform(-1, 1), random.uniform(-1, 1))
+    s.hide_render = True
+    SCENT.append(s)
+SMELL_PTS = _dense([(0.006, -0.112, 1.548), (0.006, -0.095, 1.562), (0.005, -0.075, 1.578), (0.004, -0.058, 1.592),
+                    (0.003, -0.048, 1.600)], 120)
+
+
+def s_guesses3d(t, t0, t1):
+    lab(t, sway=False)
+    LIFE["head"] = 0.3
+    xray(1.0, 0.5)
+    nose_state(t, 1.0)
+    # rest: the resting side glows and breathes slowly
+    tr, tg, ts = W("rest"), W("germ"), W("better")
+    pulse = 0.5 + 0.5 * math.sin((t - tr) * 4.0)
+    swell(-1, 1.0, 0.6 * pulse * ramp(t, tr - 0.1, tr + 0.2))
+    tag(TAG_REST2, nose_world((-0.040, -0.095, 1.555)), ramp(t, tr - 0.1, tr + 0.15), 0.0066 * NOSE_S, k=1.5)
+    # germ defense: germs drift toward the open nostril and are caught at its entrance
+    for g in GERMS:
+        u = ramp(t, tg - 0.1 + g["d"], tg + 0.7 + g["d"])
+        g.hide_render = t < tg - 0.1 + g["d"]
+        ox, oy, oz = g["off"]
+        start = Vector((0.010 + ox * 0.03, -0.20 + oy * 0.02, 1.535 + oz * 0.02))
+        stop = Vector((0.010 + ox * 0.004, -0.117, 1.546 + oz * 0.003))
+        p = start.lerp(stop, u)
+        if u >= 1:
+            p += Vector((math.sin(t * 23 + ox * 9), 0, math.sin(t * 19 + oz * 7))) * 0.0006
+        g.location = p
+        g.scale = (1, 1, 1) if u < 1 else (1.15, 1.15, 1.15)
+    tag(TAG_GERM, nose_world((0.050, -0.125, 1.520)), ramp(t, tg - 0.1, tg + 0.15), 0.0066 * NOSE_S, k=1.5)
+    # better smell: scent drifts up the open side to the smell patch at the roof of the nose
+    pts, acc = SMELL_PTS
+    for s in SCENT:
+        on = t >= ts - 0.1
+        s.hide_render = not on
+        if not on:
+            continue
+        u = (s["ph"] + (t - ts) * 0.6) % 1.0
+        i = min(int(u * (len(pts) - 1)), len(pts) - 2)
+        jx, jz = s["j"]
+        s.location = pts[i].lerp(pts[i + 1], u * (len(pts) - 1) - i) + Vector((jx * 0.0015, 0, jz * 0.0015))
+    tag(TAG_SMELL, nose_world((0.045, -0.085, 1.615)), ramp(t, ts - 0.1, ts + 0.15), 0.0066 * NOSE_S, k=1.5)
+    # unproven: slams down across the middle
+    tu = W("unproven")
+    a = ramp(t, tu - 0.12, tu + 0.02)
+    shake = 0.004 * math.exp(-((t - tu - 0.03) / 0.08) ** 2) * math.sin(t * 90)
+    TAG_UNPROVEN.hide_render = a < 0.05
+    if a >= 0.05:
+        tag(TAG_UNPROVEN, nose_world((0.0, -0.150, 1.655)), 1.0, 0.0125 * NOSE_S, k=1.0 + 1.2 * (1 - a))
+    head_cam(t, t0, t1, 14, 4, 0.40, 0.37, 0.03 + shake, 0.03 + shake, lens=50, aim=(0, -0.085, 1.570))
+
+
 SHOTS = [
     (0.0, s_hook),
     (SENT[1][0] - 0.08, s_press_r),
@@ -1654,22 +1947,29 @@ SHOTS = [
     (SENT[5][0] - 0.08, s_swell),
     (SENT[6][0] - 0.08, s_other),
     (SENT[7][0] - 0.08, s_swap),
-    (SENT[9][0] - 0.08, s_chart),
+    (SENT[9][0] - 0.08, s_chart3d),
     (SENT[10][0] - 0.08, s_later),
     (WA("and", SENT[10][0]) - 0.08, s_switched),
-    (SENT[11][0] - 0.08, s_study),
-    (SENT[12][0] - 0.08, s_1895),
+    (SENT[11][0] - 0.08, s_crowd),
+    (SENT[12][0] - 0.08, s_journal),
     (SENT[13][0] - 0.08, s_brain),
     (SENT[14][0] - 0.08, s_hours),
-    (W("though") - 0.08, s_couple),
+    (W("though") - 0.08, s_varies),
     (SENT[15][0] - 0.08, s_bed),
-    (WA("one", SENT[15][0]) - 0.06, s_asleep),
+    (WA("one", SENT[15][0]) - 0.06, s_asleep3d),
     (SENT[16][0] - 0.08, s_why),
-    (SENT[18][0] - 0.08, s_guesses),
+    (SENT[18][0] - 0.08, s_guesses3d),
     (SENT[20][0] - 0.08, s_end),
 ]
 SHOTS = [(max(0.0, a), f) for a, f in SHOTS]
 CUTS = [a for a, _ in SHOTS[1:]]
+
+
+# Reactions on the face, placed on the narration: (start, end, brow up, smile)
+FACE_BEATS = [
+    (W("sniff") + 0.1, SENT[2][0] + 0.4, 0.45, 0.0),        # testing: which side is open?
+    (SENT[10][0] + 0.3, WA("and", SENT[10][0]) - 0.1, 0.35, 0.35),   # trying again later
+]
 
 
 def frame(t):
@@ -1680,15 +1980,25 @@ def frame(t):
     if POV_MASK is not None:
         POV_MASK.show_render = False
     CAM_DATA.clip_start = 0.005
+    LIFE["amount"], LIFE["head"] = 1.0, 1.0
+    CAM_TARGET[0] = None
+    for o in NEW_LIGHTS + THROAT_P + GERMS + SCENT:
+        o.hide_render = True
     for i, (t0, fn) in enumerate(SHOTS):
         t1 = SHOTS[i + 1][0] if i + 1 < len(SHOTS) else END
         if t < t1 or i == len(SHOTS) - 1:
             fn(t, t0, t1)
+            reach = [(ik[b][1], -1 if b.endswith("r") else 1) for b in ik if ik[b][0].influence > 0]
+            life.apply(you, t, LIFE["amount"], LIFE["head"], reach=reach, follow=[ik[b][1] for b in ik],
+                       view_layer=bpy.context.view_layer, lying=abs(you.rotation_euler.x) > 0.5)
+            life.face(you, *life.beats(t, FACE_BEATS))
+            if fn not in (s_swell,):                       # the cross-section is cut at an exact depth: keep it still
+                LOOK.camera_life(CAM, CAM_TARGET[0], t, t0, t1, i)
             for o in TAGS + [QMARK]:          # labels turn to the camera this shot has just placed
                 if not o.hide_render:
                     o.rotation_euler = (CAM.location - o.location).to_track_quat("Z", "Y").to_euler()
             keep_tags_in_frame()
-            handheld(t, HANDHELD[0])
+            handheld(t, HANDHELD[0] * 1.5)
             return
 
 
@@ -1760,7 +2070,7 @@ try:
     if "Size" in gl.inputs:
         gl.inputs["Size"].default_value = 0.5
     tree.links.new(rl.outputs["Image"], gl.inputs["Image"])
-    tree.links.new(gl.outputs["Image"], go.inputs[0])
+    tree.links.new(LOOK.grade(tree, gl.outputs["Image"]), go.inputs[0])
     S.render.use_compositing = True
 except Exception as e:      # an older Blender: render without the glow
     print("no glow:", e, flush=True)
