@@ -356,3 +356,40 @@ box((-0.30, WY - 0.01, 0.30), (0.07, 0.012, 0.11), TRIM, 0.003, "outlet")
 for dx in (-0.06, 0.06):   # slippers on the rug
     box((0.95 + dx, 0.55, 0.03), (0.09, 0.24, 0.05), BLANKET, 0.02, "slipper")
 
+
+# -- lived in (owner, Dec 22: "lived-in sets"): what a real room collects. Kept clear of the doorframe post where the
+# height marks go, of the door's swing and of where the person stands.
+FAIRY = mat("fairy light", (1.0, 0.74, 0.42), emit=14.0)
+WIRE = mat("wire", (0.05, 0.05, 0.05), rough=0.6)
+for x0, x1 in ((-2.05, -1.30), (-1.30, -0.55)):          # two sagging swags along the top of the back wall
+    for k in range(12):
+        u = (k + 0.5) / 12
+        ball((x0 + (x1 - x0) * u, WY - 0.025, 2.43 - 0.10 * math.sin(math.pi * u)), 0.011, FAIRY)
+HOODIE = mat("hoodie", (0.10, 0.28, 0.21), rough=0.95)
+box((BED_X + 0.18, 0.80, 0.585), (0.50, 0.36, 0.07), HOODIE, 0.03, "hoodie").rotation_euler = (0, 0, math.radians(14))
+box((BED_X + 0.02, 0.62, 0.60), (0.12, 0.40, 0.05), HOODIE, 0.022, "hoodie sleeve").rotation_euler = (0, 0, math.radians(-25))
+BAG = mat("backpack", (0.10, 0.12, 0.20), rough=0.8)
+BAG_TRIM = mat("backpack trim", (0.95, 0.55, 0.15), rough=0.6)
+box((-0.42, 2.22, 0.21), (0.30, 0.17, 0.42), BAG, 0.06, "backpack").rotation_euler = (math.radians(-6), 0, math.radians(-10))
+box((-0.42, 2.12, 0.16), (0.22, 0.05, 0.16), BAG_TRIM, 0.03, "backpack pocket").rotation_euler = (math.radians(-6), 0, math.radians(-10))
+PHOTO2 = mat("photo 2", (0.85, 0.55, 0.35), rough=0.5)
+PHOTO3 = mat("photo 3", (0.30, 0.45, 0.30), rough=0.5)
+for z, (w, h), m in ((1.36, (0.20, 0.26), PHOTO2), (1.70, (0.27, 0.20), PHOTO3)):
+    box((-0.38, WY - 0.012, z), (w, 0.02, h), CLOCK_FACE, 0.003, "photo frame")
+    box((-0.38, WY - 0.024, z), (w - 0.035, 0.005, h - 0.035), m, 0, "photo")
+# a low dresser right of the door, with a stack of books, a mug and a speaker on top
+DX = 1.55
+box((DX, 2.27, 0.39), (0.54, 0.42, 0.78), WOOD, 0.012, "dresser")
+for z in (0.20, 0.45, 0.68):
+    box((DX, 2.055, z), (0.48, 0.012, 0.18), WOOD, 0.004, "dresser drawer")
+    box((DX, 2.045, z), (0.10, 0.012, 0.015), METAL, 0.003, "drawer pull")
+for k, (m, h, w, r) in enumerate(((BOOK1, 0.04, 0.24, 4), (BOOK2, 0.035, 0.22, -6), (POSTER, 0.03, 0.20, 9))):
+    box((DX - 0.12, 2.30, 0.80 + k * 0.038 + h / 2), (w, 0.16, h), m, 0.004, "book").rotation_euler = (0, 0, math.radians(r))
+MUG = mat("mug", (0.92, 0.35, 0.25), rough=0.4, coat=0.5)
+cyl((DX + 0.10, 2.20, 0.83), 0.038, 0.10, MUG, verts=32)
+box((DX + 0.17, 2.36, 0.86), (0.11, 0.09, 0.16), CLOCK_FACE, 0.02, "speaker")
+SNEAKER = mat("sneaker", (0.94, 0.94, 0.92), rough=0.6)
+SOLE = mat("sole", (0.30, 0.20, 0.15), rough=0.7)
+for dx, r in ((0.0, 8), (0.13, -14)):
+    box((0.55 + dx, 1.85, 0.045), (0.10, 0.27, 0.07), SNEAKER, 0.03, "sneaker").rotation_euler = (0, 0, math.radians(r))
+    box((0.55 + dx, 1.85, 0.008), (0.105, 0.28, 0.016), SOLE, 0.006, "sneaker sole").rotation_euler = (0, 0, math.radians(r))

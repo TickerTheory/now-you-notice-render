@@ -28,6 +28,8 @@ from mathutils import Matrix, Quaternion, Vector  # noqa: E402
 
 import bedroom as B  # noqa: E402  (builds the room)
 import human  # noqa: E402
+import look as LOOK  # noqa: E402  (shared colour grade and camera move)
+import life  # noqa: E402  (breathing, weight shift, head, the body joining arm moves, expressions)
 
 import json  # noqa: E402
 
@@ -107,6 +109,8 @@ H_MIDMORNING = H_MORNING - 0.014
 # ------------------------------------------------------------------------------------------------- the person
 you = human.person(name="you", shirt=(0.16, 0.36, 0.78), pants=(0.32, 0.34, 0.42),
                    parts=human.PARTS + ["clothing_shorts.glb"])
+life.add_expressions(you)
+LIFE = {"amount": 1.0, "head": 1.0}      # a shot can turn the life layer down (exact measuring moves)
 
 # ---- outfits: jeans and shoes at home; running shorts for the run; shorts and socks (no shoes) on the space station
 JEANS = [o for o in you.children if "jeans" in o.name.lower()]
@@ -678,6 +682,8 @@ def measure(t, tb, h, mark_obj=None, keep_book=True, carry=True):
     the frame, lets go and lowers; the left hand brings the pencil up and draws a line along the book's underside,
     then lowers it. h is the height now. Returns how much of the line is drawn (0..1)."""
     show_props(True, carry)
+    if carry:      # the book sits on the crown and the pencil on the wall: keep the head still, the body nearly so
+        LIFE["amount"], LIFE["head"] = 0.3, 0.0
     # -- the book (right hand, on the side away from the door)
     fb = ramp(t, tb, tb + 0.75)
     head_loc, head_rot = book_on_head(h)
@@ -1432,7 +1438,11 @@ CAM_DATA.sensor_fit = "VERTICAL"
 CAM_DATA.sensor_height = 36
 
 
+CAM_TARGET = [None]
+
+
 def camera(loc, target, lens, focus=None, fstop=4.0):
+    CAM_TARGET[0] = Vector(target)
     CAM.location = Vector(loc)
     look(CAM, target)
     CAM_DATA.lens = lens
@@ -2110,14 +2120,33 @@ SHOTS = [(max(0.0, a), f) for a, f in SHOTS]
 CUTS = [a for a, _ in SHOTS[1:]]
 
 
+# Reactions on the face, placed on the narration: (start, end, brow up, smile)
+FACE_BEATS = [
+    (0.55, 2.6, 0.65, 0.0),                       # "you're shorter than you were this morning": that's news
+    (W("lower") - 0.3, W("lower") + 1.6, 0.7, 0.1),   # the night mark really is lower
+    (W("pinch") + 0.3, SENT[8][0] - 0.2, 0.2, 0.35),  # fingers 19 mm apart: a small, amused look
+    (W("grow") - 0.3, SENT[18][0] - 0.3, 0.45, 0.7),   # "grow about 3 percent taller in space"
+    (W("grow", 1) - 0.2, END, 0.0, 0.4),          # asleep and growing back: content
+]
+
+
 def frame(t):
     hide_all()
+    LIFE["amount"], LIFE["head"] = 1.0, 1.0
+    CAM_TARGET[0] = None
     for i, (t0, fn) in enumerate(SHOTS):
         t1 = SHOTS[i + 1][0] if i + 1 < len(SHOTS) else END
         if t < t1 or i == len(SHOTS) - 1:
             fn(t, t0, t1)
-            handheld(t, HANDHELD[0])
+            if fn not in (s_run_side, s_run_front):        # those two already track a runner at full speed
+                LOOK.camera_life(CAM, CAM_TARGET[0], t, t0, t1, i)   # every shot keeps moving, lands on its framing
+            handheld(t, HANDHELD[0] * 1.5)
             sky_discs()
+            reach = [(ik[b][1], -1 if b.endswith("r") else 1) for b in ik if ik[b][0].influence > 0]
+            reach += [(track[sd][1][1], 1 if sd == "l" else -1) for sd in track if track[sd][1][0].influence > 0]
+            life.apply(you, t, LIFE["amount"], LIFE["head"], reach=reach, view_layer=bpy.context.view_layer,
+                       lying=abs(you.rotation_euler.x) > 0.5)
+            life.face(you, *life.beats(t, FACE_BEATS))
             return
 
 
@@ -2156,7 +2185,7 @@ try:
     if "Size" in gl.inputs:
         gl.inputs["Size"].default_value = 0.5
     tree.links.new(rl.outputs["Image"], gl.inputs["Image"])
-    tree.links.new(gl.outputs["Image"], go.inputs[0])
+    tree.links.new(LOOK.grade(tree, gl.outputs["Image"]), go.inputs[0])
     S.render.use_compositing = True
 except Exception as e:      # an older Blender: render without the glow
     print("no glow:", e, flush=True)
