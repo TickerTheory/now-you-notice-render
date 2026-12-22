@@ -390,7 +390,7 @@ def _hair(o):
     ps.tangent_factor = 0.0045
     ps.tangent_phase = 0.25
     ps.child_type = "INTERPOLATED"
-    ps.rendered_child_count = 6
+    ps.rendered_child_count = int(os.environ.get("HAIR_CHILD", 6))
     ps.child_length = 0.9
     ps.clump_factor = 0.35
     ps.roughness_1 = 0.004
@@ -2168,8 +2168,9 @@ S.render.engine = "CYCLES"
 S.cycles.device = "CPU"
 S.cycles.samples = 8 if DRAFT else int(os.environ.get("SAMPLES", 28))
 S.cycles.use_denoising = True
-S.cycles.max_bounces = 6
-S.cycles.transparent_max_bounces = 32
+S.render.use_persistent_data = os.environ.get("PERSIST", "1") == "1"   # keep the unchanged set between frames (much faster)
+S.cycles.max_bounces = int(os.environ.get("BOUNCES", 6))
+S.cycles.transparent_max_bounces = int(os.environ.get("TBOUNCES", 32))
 S.render.resolution_x, S.render.resolution_y = 720, 1280
 S.render.resolution_percentage = 50 if DRAFT else 100
 S.view_settings.view_transform = "AgX"
@@ -2183,7 +2184,7 @@ try:
     gl = tree.nodes.new("CompositorNodeGlare")
     out = tree.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
     go = tree.nodes.new("NodeGroupOutput")
-    for k, v in (("Type", "Bloom"), ("Quality", "High")):
+    for k, v in (("Type", "Bloom"), ("Quality", os.environ.get("GLARE_Q", "High"))):
         if k in gl.inputs:
             gl.inputs[k].default_value = v
     if "Threshold" in gl.inputs:
