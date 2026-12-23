@@ -2032,8 +2032,8 @@ def s_space(t, t0, t1):
     shirt_free_of_thighs(True)
     loose_sleeves(0.35)
     _float(t, H_MORNING)
-    drift(t, t0, t1, (SPACE + Vector((0.50, -1.00, 0.45)), SPACE + Vector((0.02, 0.9, -0.02)), 19),
-          (SPACE + Vector((0.40, -0.94, 0.42)), SPACE + Vector((0.03, 0.9, 0.0)), 20),
+    drift(t, t0, t1, (SPACE + Vector((0.50, -0.90, 0.45)), SPACE + Vector((0.02, 0.9, -0.02)), 19),   # start inside the module: at -1.00 the lens sat in the wall (black)
+          (SPACE + Vector((0.40, -0.88, 0.42)), SPACE + Vector((0.03, 0.9, 0.0)), 20),
           focus_pt=SPACE + Vector((0.10, 0.15, 0.35)), fstop=4.0)
     HANDHELD[0] = 0.7
 
