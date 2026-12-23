@@ -658,6 +658,9 @@ def arm_exact(sd, wrist, bend):
     l2 = (hand_b.head_local - lo_b.head_local).length * K
     sh = SHOULDER_L if sd == "l" else SHOULDER_R
     w = Vector(wrist)
+    sgn = 1 if sd == "l" else -1                         # a low hand by the side clears the adult hips and thigh
+    low = max(0.0, min(1.0, (1.20 - w.z) / 0.25)) * max(0.0, min(1.0, (0.40 - sgn * w.x) / 0.12))
+    w.x += sgn * 0.05 * low
     d = w - sh
     dist = max(0.26, min(l1 + l2 - 0.01, d.length))     # never folded shut, never locked straight
     u = d.normalized()
@@ -2140,7 +2143,44 @@ FACE_BEATS = [
 ]
 
 
+_HANG = set()
+
+
+def hang_reset():
+    """Undo last frame's outward aim before the next shot poses the arms (a shot sets its own aim each frame)."""
+    for sd in list(_HANG):
+        for dt, _ in track[sd]:
+            dt.influence = 0.0
+    _HANG.clear()
+
+
+def hang_clear():
+    """An arm hanging from the idle clip was posed for a slimmer body: the hand sat inside the thigh. Point the upper
+    arm and forearm a little outward (exact aim, no solver) so the hand hangs beside the leg, touching at most."""
+    if abs(you.rotation_euler.x) > 0.5 or you.hide_render:
+        return
+    bpy.context.view_layer.update()
+    mw = you.matrix_world
+    inv = mw.inverted()
+    for sd, side in (("l", 1), ("r", -1)):
+        if ik["hand_" + sd][0].influence > 0 or any(dt.influence > 0 for dt, _ in track[sd]):
+            continue
+        pb = you.pose.bones
+        el = inv @ (mw @ pb["lowerarm_" + sd].head)
+        wr = inv @ (mw @ pb["hand_" + sd].head)
+        low = max(0.0, min(1.0, (1.25 * 1.0 / K - wr.z) / (0.25 / K)))
+        if low <= 0:
+            continue
+        el.x += side * 0.020 / K * low
+        wr.x += side * 0.050 / K * low
+        (dt1, e1), (dt2, e2) = track[sd]
+        e1.location, e2.location = mw @ el, mw @ wr
+        dt1.influence = dt2.influence = 1.0
+        _HANG.add(sd)
+
+
 def frame(t):
+    hang_reset()
     hide_all()
     LIFE["amount"], LIFE["head"] = 1.0, 1.0
     CAM_TARGET[0] = None
@@ -2154,6 +2194,7 @@ def frame(t):
             sky_discs()
             if abs(you.rotation_euler.x) < 0.5:
                 life.clear_body(you, ik, K)
+            hang_clear()
             reach = [(ik[b][1], -1 if b.endswith("r") else 1) for b in ik if ik[b][0].influence > 0]
             reach += [(track[sd][1][1], 1 if sd == "l" else -1) for sd in track if track[sd][1][0].influence > 0]
             life.apply(you, t, LIFE["amount"], LIFE["head"], reach=reach, view_layer=bpy.context.view_layer,

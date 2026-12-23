@@ -247,7 +247,7 @@ def clear_body(arm, ik, scale, out=0.06):
         side = 1 if bone.endswith("_l") else -1
         p = (inv @ tgt.matrix_world.to_translation()) * scale    # inv already holds the armature's scale
         low = max(0.0, min(1.0, (1.25 - p.z) / 0.25))
-        near = max(0.0, min(1.0, (0.30 - side * p.x) / 0.12))     # only hands close in to the body
+        near = max(0.0, min(1.0, (0.40 - side * p.x) / 0.12))     # only hands close in to the body (thighs included)
         if low * near <= 0:
             continue
         p.x += side * out * low * near
