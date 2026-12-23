@@ -113,7 +113,7 @@ def _big_props(arm):
     for o in bpy.context.scene.objects:
         if o.type != "MESH" or o in mine or o.hide_render or not o.visible_get():
             continue
-        if max(o.dimensions) > 0.45 and min(o.dimensions) > 0.002:
+        if max(o.dimensions) > 0.45:            # walls and floors are flat planes: keep them too
             out.append(o)
     return out
 
@@ -183,6 +183,23 @@ def run(arm, frame, end, fps, shots, out_dir):
         hand_pts = [p for p in [coords[i] for s in "lr" for i in side[s]][::4] if _seen(p)] or [coords[next(iter(side["l"]))]]
         lo = Vector([min(p[j] for p in hand_pts) for j in range(3)]) - Vector((0.3,) * 3)
         hi = Vector([max(p[j] for p in hand_pts) for j in range(3)]) + Vector((0.3,) * 3)
+        whole = []
+        for o in arm.children:
+            if o.type != "MESH" or o.hide_render or o.name.endswith(("_Eyes", "_Teeth", "_Tongue", "_Eyelashes", "_Eyebrows")):
+                continue
+            if o is body:
+                pts = coords[::5]
+            else:
+                oe = o.evaluated_get(dg)
+                om = oe.to_mesh()
+                pts = [o.matrix_world @ v.co for v in om.vertices][::2]
+                oe.to_mesh_clear()
+            pts = [p for p in pts if _seen(p)]
+            if pts:
+                whole.append((o.name.split("_")[-1].lower(), pts))
+        allp = [p for _, ps in whole for p in ps] + hand_pts
+        lo = Vector([min(p[j] for p in allp) for j in range(3)]) - Vector((0.3,) * 3)
+        hi = Vector([max(p[j] for p in allp) for j in range(3)]) + Vector((0.3,) * 3)
         for prop in _big_props(arm):
             bb = [prop.matrix_world @ Vector(c) for c in prop.bound_box]
             if any(max(c[j] for c in bb) < lo[j] or min(c[j] for c in bb) > hi[j] for j in range(3)):
@@ -194,6 +211,11 @@ def run(arm, frame, end, fps, shots, out_dir):
             d, _ = _inside(tr, hand_pts, limit=0.02)
             if d:
                 rec["contact"][f"hand into {prop.name}"] = round(d * 100, 1)
+            # the whole person, clothes and hair included: shoulders, back, head, elbows, feet into walls and furniture
+            for nm, pts in whole:
+                d, _ = _inside(tr, pts, limit=0.015)
+                if d:
+                    rec["contact"][f"{nm} into {prop.name}"] = round(d * 100, 1)
         # smoothness: positions relative to the pelvis
         pel = arm.matrix_world @ arm.pose.bones["pelvis"].head
         rec["pos"] = {b: (arm.matrix_world @ arm.pose.bones[b].tail - pel)[:] for b in ("hand_l", "hand_r", "head")}
