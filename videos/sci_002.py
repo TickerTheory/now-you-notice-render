@@ -1482,7 +1482,7 @@ def drift(t, t0, t1, a, b, focus_pt=None, fstop=4.0):
 
 
 # ------------------------------------------------------------------------------------------------- marks, labels and the close-up framing
-STAND = (MX - 0.12, 2.37)
+STAND = (MX - 0.12, 2.335)         # a step off the casing trim: the adult back and shoulders clear it
 ASIDE = (STAND[0] - 0.55, STAND[1] - 0.15)
 LBL = 0.0125
 L_WAKE.data.body = "6:30 AM"
@@ -1727,8 +1727,8 @@ def pinch(t, alpha, x_tip):
             pb = you.pose.bones[f"{f}_{k}_r"]
             pb.rotation_mode = "XYZ"
             pb.rotation_euler = (math.radians(a), 0, 0)
-    top = Vector((x_tip, POST_FRONT - 0.010, crown(H_MORNING)))
-    bot = Vector((x_tip, POST_FRONT - 0.010, crown(H_NIGHT)))
+    top = Vector((x_tip, POST_FRONT - 0.014, crown(H_MORNING)))
+    bot = Vector((x_tip, POST_FRONT - 0.014, crown(H_NIGHT)))
     mw = you.matrix_world
     c, tgt, pole = ik["hand_r"]
     c.influence, c.use_rotation, c.orient_weight = 1.0, True, 1.0
@@ -1740,7 +1740,7 @@ def pinch(t, alpha, x_tip):
     palm = yax.cross(across).normalized()                  # one of the two palm normals in rest space
     rest_q = (mw.to_quaternion() @ ml.to_quaternion())
     want_y = Vector((-1.0, 0.0, 0.30)).normalized()
-    want_palm = Vector((0.0, 1.0, 0.0))
+    want_palm = Vector((0.0, -1.0, 0.0))                 # palm to us: the folded fingers curl toward the camera, not into the wall
     rest_y_w = (mw.to_3x3().normalized() @ yax).normalized()
     rest_p_w = (mw.to_3x3().normalized() @ palm).normalized()
     q1 = rest_y_w.rotation_difference(want_y)
@@ -1786,6 +1786,16 @@ def pinch(t, alpha, x_tip):
     for _ in range(4):
         it, th = tips()
         tgt.location += (top + bot) / 2 - (it + th) / 2
+    # the folded fingers curl toward the wall: pull the whole hand back until every knuckle clears the casing
+    for _ in range(3):
+        bpy.context.view_layer.update()
+        ye = you.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        deep = max((ye.matrix_world @ getattr(ye.pose.bones[f"{f}_{k}_r"], e)).y
+                   for f in ("middle", "ring", "pinky", "index", "thumb") for k in ("01", "02", "03") for e in ("head", "tail"))
+        over = deep + 0.016 - POST_FRONT                    # finger radius plus a hair of air
+        if over <= 0:
+            break
+        tgt.location.y -= over
     bpy.context.view_layer.update()
     # the hand slides in from the right as alpha goes 0 -> 1
     tgt.location += Vector((0.25 * (1 - smooth(alpha)), 0, -0.10 * (1 - smooth(alpha))))
@@ -2142,6 +2152,8 @@ def frame(t):
                 LOOK.camera_life(CAM, CAM_TARGET[0], t, t0, t1, i)   # every shot keeps moving, lands on its framing
             handheld(t, HANDHELD[0] * 1.5)
             sky_discs()
+            if abs(you.rotation_euler.x) < 0.5:
+                life.clear_body(you, ik, K)
             reach = [(ik[b][1], -1 if b.endswith("r") else 1) for b in ik if ik[b][0].influence > 0]
             reach += [(track[sd][1][1], 1 if sd == "l" else -1) for sd in track if track[sd][1][0].influence > 0]
             life.apply(you, t, LIFE["amount"], LIFE["head"], reach=reach, view_layer=bpy.context.view_layer,
@@ -2150,6 +2162,8 @@ def frame(t):
             return
 
 
+if "--dbg" in args:
+    exec(open(opt("--dbg")).read()); sys.exit(0)
 if "--check" in args:   # frame-by-frame motion audit (joints, skin passing through, jolts); no rendering
     import motioncheck  # noqa: E402
     if opt("--inspect"):   # grey close-ups of the character alone at these times

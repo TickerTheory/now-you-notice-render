@@ -230,3 +230,25 @@ def apply(arm, t, amount=1.0, head=1.0, reach=(), follow=(), view_layer=None, ly
         for o in follow:
             if o is not None and (o.matrix_world.to_translation() - c).length < 0.24:
                 o.matrix_world = move @ o.matrix_world
+
+
+def clear_body(arm, ik, scale, out=0.06):
+    """The adult build is broader through the chest and hips than the poses were made for: a hand held low by the
+    side would sit inside the ribs, hips or thigh. Move each active low hand target out from the body (person's own
+    space, metres; scale = metres per armature unit), fading out as the hand rises past the waist."""
+    import bpy
+    bpy.context.view_layer.update()          # the shot has just moved the targets: read where they are now
+    mw = arm.matrix_world
+    inv = mw.inverted()
+    for bone, item in ik.items():
+        c, tgt = item[0], item[1]
+        if c.influence <= 0 or not bone.startswith("hand"):
+            continue
+        side = 1 if bone.endswith("_l") else -1
+        p = (inv @ tgt.matrix_world.to_translation()) * scale    # inv already holds the armature's scale
+        low = max(0.0, min(1.0, (1.25 - p.z) / 0.25))
+        near = max(0.0, min(1.0, (0.30 - side * p.x) / 0.12))     # only hands close in to the body
+        if low * near <= 0:
+            continue
+        p.x += side * out * low * near
+        tgt.location = mw @ (p / scale)

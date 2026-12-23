@@ -1287,7 +1287,7 @@ def curl(side, amount):
         pb.rotation_euler = (math.radians(a * amount), 0, 0)
 
 
-PRESS_IN, PRESS_BACK, PRESS_POLE = 0.60, 0.55, (0.45, -1.00, 0.90)
+PRESS_IN, PRESS_BACK, PRESS_POLE = 0.75, 0.85, (0.55, -1.00, 0.85)   # adult chest: forearm further out and forward
 
 
 _PRESS_FIX = {}
@@ -1309,7 +1309,7 @@ def press(side, f, relaxed_start=False):
     rq = reach.normalized().rotation_difference(want)
     rest_rot = (mw @ bones["hand" + sfx].matrix_local).to_quaternion()
     down = mw @ (Vector((side * 0.21, -0.03, 0.85)) / K)
-    wrist = down.lerp(tip - rq @ reach, f) + mw.to_3x3().normalized() @ Vector((side * 0.05, -0.24, 0.0)) * math.sin(math.pi * f)
+    wrist = down.lerp(tip - rq @ reach, f) + mw.to_3x3().normalized() @ Vector((side * 0.07, -0.30, 0.0)) * math.sin(math.pi * f)
     c.influence = 1.0
     # the wrist keeps its natural angle on the way up and only turns the finger to the nostril near the face
     # (turning it from the start folded the wrist back into his hip for a few frames)
@@ -2006,6 +2006,8 @@ def frame(t):
         t1 = SHOTS[i + 1][0] if i + 1 < len(SHOTS) else END
         if t < t1 or i == len(SHOTS) - 1:
             fn(t, t0, t1)
+            if abs(you.rotation_euler.x) < 0.5:
+                life.clear_body(you, ik, K)
             reach = [(ik[b][1], -1 if b.endswith("r") else 1) for b in ik if ik[b][0].influence > 0]
             life.apply(you, t, LIFE["amount"], LIFE["head"], reach=reach, follow=[ik[b][1] for b in ik],
                        view_layer=bpy.context.view_layer, lying=abs(you.rotation_euler.x) > 0.5)
@@ -2050,6 +2052,8 @@ def keep_tags_in_frame(margin=0.06):
             return
 
 
+if "--dbg" in args:
+    exec(open(opt("--dbg")).read()); sys.exit(0)
 if "--check" in args:   # frame-by-frame motion audit (joints, skin passing through, jolts); no rendering
     import motioncheck  # noqa: E402
     if opt("--inspect"):   # grey close-ups of the character alone at these times
